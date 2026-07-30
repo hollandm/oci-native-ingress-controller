@@ -218,13 +218,27 @@ func TestLoadBalancerClient_UpdateListenerPreservesExistingSSLWhenRequested(t *t
 	proto := util.ProtocolTCP
 	defaultBackendSet := util.DefaultBackendSetName
 	port := 10901
+	certificateName := "certificate-name"
+	cipherSuiteName := "cipher-suite-name"
+	verifyDepth := 3
+	verifyPeerCertificate := true
+	hasSessionResumption := false
+	serverOrderPreference := ociloadbalancer.SslConfigurationServerOrderPreferenceEnabled
 	listener := ociloadbalancer.Listener{
 		Name:                  &name,
 		Port:                  &port,
 		Protocol:              &proto,
 		DefaultBackendSetName: &defaultBackendSet,
 		SslConfiguration: &ociloadbalancer.SslConfiguration{
-			CertificateIds: []string{"certificate-id"},
+			VerifyDepth:                    &verifyDepth,
+			VerifyPeerCertificate:          &verifyPeerCertificate,
+			HasSessionResumption:           &hasSessionResumption,
+			TrustedCertificateAuthorityIds: []string{"client-ca-id"},
+			CertificateIds:                 []string{"certificate-id"},
+			CertificateName:                &certificateName,
+			CipherSuiteName:                &cipherSuiteName,
+			Protocols:                      []string{"TLSv1.2", "TLSv1.3"},
+			ServerOrderPreference:          serverOrderPreference,
 		},
 	}
 
@@ -233,7 +247,15 @@ func TestLoadBalancerClient_UpdateListenerPreservesExistingSSLWhenRequested(t *t
 	Expect(mockClient.updateListenerRequest).ToNot(BeNil())
 	sslConfig := mockClient.updateListenerRequest.UpdateListenerDetails.SslConfiguration
 	Expect(sslConfig).ToNot(BeNil())
+	Expect(sslConfig.VerifyDepth).To(Equal(&verifyDepth))
+	Expect(sslConfig.VerifyPeerCertificate).To(Equal(&verifyPeerCertificate))
+	Expect(sslConfig.HasSessionResumption).To(Equal(&hasSessionResumption))
+	Expect(sslConfig.TrustedCertificateAuthorityIds).To(Equal([]string{"client-ca-id"}))
 	Expect(sslConfig.CertificateIds).To(Equal([]string{"certificate-id"}))
+	Expect(sslConfig.CertificateName).To(Equal(&certificateName))
+	Expect(sslConfig.CipherSuiteName).To(Equal(&cipherSuiteName))
+	Expect(sslConfig.Protocols).To(Equal([]string{"TLSv1.2", "TLSv1.3"}))
+	Expect(sslConfig.ServerOrderPreference).To(Equal(ociloadbalancer.SslConfigurationDetailsServerOrderPreferenceEnabled))
 }
 
 func TestLoadBalancerClient_UpdateListenerClearsSSLWhenNotPreserved(t *testing.T) {

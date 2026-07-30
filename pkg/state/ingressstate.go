@@ -30,6 +30,8 @@ const (
 	ArtifactTypeCertificate = "certificate"
 
 	PortConflictMessage              = "validation failure: service port %d configured with multiple certificates or secrets"
+	MtlsConflictMessage              = "validation failure: listener port %d configured with multiple mTLS client CA sets"
+	MtlsRequiresTlsMessage           = "validation failure: listener port %d enables mTLS without TLS"
 	HealthCheckerConflictMessage     = "validation failure: conflict with health checker configured for backend set %s"
 	PolicyConflictMessage            = "validation failure: conflict with policy configured for backend set %s"
 	ProtocolConflictMessage          = "validation failure: conflict with protocol configured for listener %d"
@@ -40,6 +42,12 @@ const (
 type TlsConfig struct {
 	Artifact string
 	Type     string
+}
+
+// MtlsConfig is listener-only: backend TLS trust is independent from client
+// certificate validation at the public listener.
+type MtlsConfig struct {
+	TrustedCertificateAuthorityIds []string
 }
 
 type StateStore struct {
@@ -60,6 +68,7 @@ type IngressClassState struct {
 	Listeners                       sets.Int32
 	ListenerProtocolMap             map[int32]string
 	ListenerTLSConfigMap            map[int32]TlsConfig
+	ListenerMtlsConfigMap           map[int32]MtlsConfig
 	ListenerDefaultBsMap            map[int32]string
 }
 
@@ -113,6 +122,7 @@ func (s *StateStore) BuildState(ingressClass *networkingv1.IngressClass) error {
 	bsTLSConfigMap := make(map[string]TlsConfig)
 	listenerProtocolMap := make(map[int32]string)
 	listenerTLSConfigMap := make(map[int32]TlsConfig)
+	listenerMtlsConfigMap := make(map[int32]MtlsConfig)
 	listenerDefaultBsMap := make(map[int32]string)
 	bsHealthCheckerMap := make(map[string]*ociloadbalancer.HealthCheckerDetails)
 	bsPolicyMap := make(map[string]string)
@@ -200,6 +210,10 @@ func (s *StateStore) BuildState(ingressClass *networkingv1.IngressClass) error {
 				if err != nil {
 					return err
 				}
+
+				if err = validateMtlsConfig(ing, listenerPort, listenerTLSConfigMap, listenerMtlsConfigMap); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -218,6 +232,7 @@ func (s *StateStore) BuildState(ingressClass *networkingv1.IngressClass) error {
 		Listeners:                       allListeners,
 		ListenerProtocolMap:             listenerProtocolMap,
 		ListenerTLSConfigMap:            listenerTLSConfigMap,
+		ListenerMtlsConfigMap:           listenerMtlsConfigMap,
 		ListenerDefaultBsMap:            listenerDefaultBsMap,
 	}
 
@@ -439,6 +454,10 @@ func (s *StateStore) GetTLSConfigForListener(port int32) (string, string) {
 	return "", ""
 }
 
+func (s *StateStore) GetMtlsConfigForListener(port int32) MtlsConfig {
+	return s.IngressGroupState.ListenerMtlsConfigMap[port]
+}
+
 func (s *StateStore) GetTLSConfigForBackendSet(bsName string) (string, string) {
 	bsTLSConfig, ok := s.IngressGroupState.BackendSetTLSConfigMap[bsName]
 	if ok {
@@ -472,5 +491,20 @@ func validatePortInUse(listenerTLSConfig TlsConfig, secretName string, certifica
 		(artifactType == ArtifactTypeCertificate && certificateId != nil && existing != *certificateId) {
 		return fmt.Errorf(PortConflictMessage, servicePort)
 	}
+	return nil
+}
+
+func validateMtlsConfig(ingress *networkingv1.Ingress, listenerPort int32, listenerTLSConfigMap map[int32]TlsConfig, listenerMtlsConfigMap map[int32]MtlsConfig) error {
+	incoming := MtlsConfig{TrustedCertificateAuthorityIds: util.GetListenerMtlsCaOcids(ingress)}
+	if len(incoming.TrustedCertificateAuthorityIds) > 0 {
+		if tlsConfig, ok := listenerTLSConfigMap[listenerPort]; !ok || tlsConfig.Artifact == "" {
+			return fmt.Errorf(MtlsRequiresTlsMessage, listenerPort)
+		}
+	}
+	current, configured := listenerMtlsConfigMap[listenerPort]
+	if configured && !reflect.DeepEqual(current, incoming) {
+		return fmt.Errorf(MtlsConflictMessage, listenerPort)
+	}
+	listenerMtlsConfigMap[listenerPort] = incoming
 	return nil
 }

@@ -534,6 +534,25 @@ spec:
             port:
               number: 443
 ```
+
+##### Mutual TLS (mTLS)
+To require client certificates at an HTTPS listener, add the `client-ca-ocids`
+annotation to the Ingress. Its value is a comma-separated list of OCI
+Certificate Authority or CA Bundle OCIDs trusted to sign client certificates.
+The Ingress must also configure TLS through `spec.tls` or `certificate-ocid`.
+Client certificate chains are verified to a maximum depth of three, supporting
+the client certificate plus up to two intermediate certificates.
+
+All Ingresses sharing a listener port must specify the same client CA list,
+because client-certificate validation is configured on the listener, not per
+hostname or path. Remove the annotation to disable mTLS.
+
+```
+metadata:
+  annotations:
+    oci-native-ingress.oraclecloud.com/client-ca-ocids: "ocid1.certificateauthority.oc1..example,ocid1.cabundle.oc1..example"
+```
+
 #### Custom Health Checker
 Support for adding custom values for backend set health checker and policy through annotations. Any changes to these values will be reconciled accordingly by the controller. Below are supported annotations in ingress spec:
 ```

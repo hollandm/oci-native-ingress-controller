@@ -459,7 +459,8 @@ func (c *Controller) ensureIngress(ctx context.Context, ingress *networkingv1.In
 
 		var listenerSslConfig *ociloadbalancer.SslConfigurationDetails
 		artifact, artifactType := stateStore.GetTLSConfigForListener(port)
-		listenerSslConfig, err := GetSSLConfigForListener(ingress.Namespace, nil, artifactType, artifact, certificateCompartmentId, c.secretLister, wrapperClient)
+		mtlsConfig := stateStore.GetMtlsConfigForListener(port)
+		listenerSslConfig, err := GetSSLConfigForListener(ingress.Namespace, nil, artifactType, artifact, mtlsConfig, certificateCompartmentId, c.secretLister, wrapperClient)
 		if err != nil {
 			return err
 		}
@@ -585,15 +586,16 @@ func syncListener(ctx context.Context, namespace string, stateStore *state.State
 
 	needsUpdate := false
 	artifact, artifactType := stateStore.GetTLSConfigForListener(int32(*listener.Port))
+	mtlsConfig := stateStore.GetMtlsConfigForListener(int32(*listener.Port))
 	var sslConfig *ociloadbalancer.SslConfigurationDetails
 	if artifact != "" {
-		sslConfig, err = GetSSLConfigForListener(namespace, &listener, artifactType, artifact, certificateCompartmentId, c.secretLister, wrapperClient)
+		sslConfig, err = GetSSLConfigForListener(namespace, &listener, artifactType, artifact, mtlsConfig, certificateCompartmentId, c.secretLister, wrapperClient)
 		if err != nil {
 			return err
 		}
 
 		if sslConfig != nil {
-			if listener.SslConfiguration == nil || !reflect.DeepEqual(listener.SslConfiguration.CertificateIds, sslConfig.CertificateIds) {
+			if listenerSslConfigNeedsUpdate(listener.SslConfiguration, sslConfig) {
 				klog.Infof("SSL config for listener update is %s", util.PrettyPrint(sslConfig))
 				needsUpdate = true
 			}

@@ -81,6 +81,24 @@ func TestListenerWithDifferentSecrets(t *testing.T) {
 	Expect(err.Error()).Should(ContainSubstring(fmt.Sprintf(PortConflictMessage, 943)))
 }
 
+func TestValidateMtlsConfig(t *testing.T) {
+	RegisterTestingT(t)
+	listenerTLSConfigMap := map[int32]TlsConfig{443: {Type: ArtifactTypeCertificate, Artifact: "server-certificate"}}
+	listenerMtlsConfigMap := map[int32]MtlsConfig{}
+	ingress := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+		util.IngressListenerMtlsCaOcidAnnotation: "client-ca-one, client-ca-two",
+	}}}
+
+	Expect(validateMtlsConfig(ingress, 443, listenerTLSConfigMap, listenerMtlsConfigMap)).To(Succeed())
+	Expect(listenerMtlsConfigMap[443].TrustedCertificateAuthorityIds).To(Equal([]string{"client-ca-one", "client-ca-two"}))
+
+	ingress.Annotations[util.IngressListenerMtlsCaOcidAnnotation] = "different-client-ca"
+	err := validateMtlsConfig(ingress, 443, listenerTLSConfigMap, listenerMtlsConfigMap)
+	Expect(err).To(MatchError(fmt.Sprintf(MtlsConflictMessage, 443)))
+
+	Expect(validateMtlsConfig(ingress, 8443, listenerTLSConfigMap, map[int32]MtlsConfig{})).To(MatchError(fmt.Sprintf(MtlsRequiresTlsMessage, 8443)))
+}
+
 func TestListenerWithSameSecrets(t *testing.T) {
 	RegisterTestingT(t)
 	ctx, cancel := context.WithCancel(context.Background())

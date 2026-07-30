@@ -699,7 +699,15 @@ func (lbc *LoadBalancerClient) UpdateListener(ctx context.Context, lbId *string,
 
 	if preserveExistingSslConfig && sslConfigurationDetails == nil && l.SslConfiguration != nil {
 		sslConfigurationDetails = &loadbalancer.SslConfigurationDetails{
-			CertificateIds: l.SslConfiguration.CertificateIds,
+			VerifyDepth:                    l.SslConfiguration.VerifyDepth,
+			VerifyPeerCertificate:          l.SslConfiguration.VerifyPeerCertificate,
+			HasSessionResumption:           l.SslConfiguration.HasSessionResumption,
+			TrustedCertificateAuthorityIds: l.SslConfiguration.TrustedCertificateAuthorityIds,
+			CertificateIds:                 l.SslConfiguration.CertificateIds,
+			CertificateName:                l.SslConfiguration.CertificateName,
+			CipherSuiteName:                l.SslConfiguration.CipherSuiteName,
+			Protocols:                      l.SslConfiguration.Protocols,
+			ServerOrderPreference:          loadbalancer.SslConfigurationDetailsServerOrderPreferenceEnum(l.SslConfiguration.ServerOrderPreference),
 		}
 	}
 

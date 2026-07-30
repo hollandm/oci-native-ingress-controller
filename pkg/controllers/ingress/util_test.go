@@ -300,14 +300,14 @@ func TestGetSSLConfigForListener(t *testing.T) {
 	Expect(err).Should(BeNil())
 
 	//no listener for cert
-	sslConfig, err := GetSSLConfigForListener(namespace, nil, state.ArtifactTypeCertificate, "certificate", "", secretLister, mockClient)
+	sslConfig, err := GetSSLConfigForListener(namespace, nil, state.ArtifactTypeCertificate, "certificate", state.MtlsConfig{}, "", secretLister, mockClient)
 	Expect(err).Should(BeNil())
 	Expect(sslConfig != nil).Should(BeTrue())
 	Expect(len(sslConfig.CertificateIds)).Should(Equal(1))
 	Expect(sslConfig.CertificateIds[0]).Should(Equal("certificate"))
 
 	//no listener for secret
-	sslConfig, err = GetSSLConfigForListener(namespace, nil, state.ArtifactTypeSecret, "secret", "", secretLister, mockClient)
+	sslConfig, err = GetSSLConfigForListener(namespace, nil, state.ArtifactTypeSecret, "secret", state.MtlsConfig{}, "", secretLister, mockClient)
 	Expect(err).Should(BeNil())
 	Expect(sslConfig != nil).Should(BeTrue())
 	Expect(len(sslConfig.CertificateIds)).Should(Equal(1))
@@ -322,19 +322,55 @@ func TestGetSSLConfigForListener(t *testing.T) {
 	listener := ociloadbalancer.Listener{
 		SslConfiguration: &customSslConfig,
 	}
-	sslConfig, err = GetSSLConfigForListener(namespace, &listener, state.ArtifactTypeCertificate, "certificate", "", secretLister, mockClient)
+	sslConfig, err = GetSSLConfigForListener(namespace, &listener, state.ArtifactTypeCertificate, "certificate", state.MtlsConfig{}, "", secretLister, mockClient)
 	Expect(err).Should(BeNil())
 	Expect(sslConfig != nil).Should(BeTrue())
 	Expect(len(sslConfig.CertificateIds)).Should(Equal(1))
 	Expect(sslConfig.CertificateIds[0]).Should(Equal("certificate"))
 
 	// Listener + secret
-	sslConfig, err = GetSSLConfigForListener(namespace, &listener, state.ArtifactTypeSecret, "secret-cert", "", secretLister, mockClient)
+	sslConfig, err = GetSSLConfigForListener(namespace, &listener, state.ArtifactTypeSecret, "secret-cert", state.MtlsConfig{TrustedCertificateAuthorityIds: []string{"client-ca"}}, "", secretLister, mockClient)
 	Expect(err).Should(BeNil())
 	Expect(sslConfig != nil).Should(BeTrue())
 	Expect(len(sslConfig.CertificateIds)).Should(Equal(1))
 	Expect(sslConfig.CertificateIds[0]).Should(Equal("id"))
+	Expect(sslConfig.TrustedCertificateAuthorityIds).Should(Equal([]string{"client-ca"}))
+	Expect(*sslConfig.VerifyDepth).Should(Equal(listenerMtlsVerifyDepth))
+	Expect(*sslConfig.VerifyPeerCertificate).Should(BeTrue())
 
+}
+
+func TestListenerSslConfigNeedsUpdate(t *testing.T) {
+	RegisterTestingT(t)
+
+	current := &ociloadbalancer.SslConfiguration{
+		CertificateIds:        []string{"certificate"},
+		VerifyDepth:           common.Int(listenerMtlsVerifyDepth),
+		VerifyPeerCertificate: common.Bool(false),
+		CipherSuiteName:       common.String("existing-cipher"),
+	}
+	desired := &ociloadbalancer.SslConfigurationDetails{
+		CertificateIds: []string{"certificate"},
+	}
+	Expect(listenerSslConfigNeedsUpdate(current, desired)).Should(BeFalse())
+
+	current.VerifyPeerCertificate = common.Bool(true)
+	current.TrustedCertificateAuthorityIds = []string{"client-ca"}
+	desired.VerifyPeerCertificate = common.Bool(true)
+	desired.VerifyDepth = common.Int(listenerMtlsVerifyDepth)
+	desired.TrustedCertificateAuthorityIds = []string{"client-ca"}
+	Expect(listenerSslConfigNeedsUpdate(current, desired)).Should(BeFalse())
+
+	desired.TrustedCertificateAuthorityIds = []string{"different-client-ca"}
+	Expect(listenerSslConfigNeedsUpdate(current, desired)).Should(BeTrue())
+
+	desired.TrustedCertificateAuthorityIds = []string{"client-ca"}
+	desired.VerifyPeerCertificate = nil
+	desired.VerifyDepth = nil
+	Expect(listenerSslConfigNeedsUpdate(current, desired)).Should(BeTrue())
+
+	desired.CertificateIds = []string{"different-certificate"}
+	Expect(listenerSslConfigNeedsUpdate(current, desired)).Should(BeTrue())
 }
 
 func TestGetTlsSecretContent(t *testing.T) {

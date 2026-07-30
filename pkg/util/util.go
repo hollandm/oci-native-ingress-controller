@@ -63,6 +63,10 @@ const (
 
 	IngressListenerTlsCertificateAnnotation = "oci-native-ingress.oraclecloud.com/certificate-ocid"
 	IngressBackendTlsEnabledAnnotation      = "oci-native-ingress.oraclecloud.com/backend-tls-enabled"
+	// IngressListenerMtlsCaOcidAnnotation configures client certificate validation on
+	// the TLS listener. The value is a comma-separated list of OCI Certificate
+	// Authority or CA Bundle OCIDs, which permits CA rotation without downtime.
+	IngressListenerMtlsCaOcidAnnotation = "oci-native-ingress.oraclecloud.com/client-ca-ocids"
 
 	// IngressProtocolAnntoation - HTTP only for now
 	// HTTP, HTTP2, TCP - accepted.
@@ -309,6 +313,21 @@ func GetListenerTlsCertificateOcid(i *networkingv1.Ingress) *string {
 		return nil
 	}
 	return &value
+}
+
+func GetListenerMtlsCaOcids(i *networkingv1.Ingress) []string {
+	value, ok := i.Annotations[IngressListenerMtlsCaOcidAnnotation]
+	if !ok {
+		return nil
+	}
+
+	var ocids []string
+	for _, ocid := range strings.Split(value, ",") {
+		if trimmed := strings.TrimSpace(ocid); trimmed != "" {
+			ocids = append(ocids, trimmed)
+		}
+	}
+	return ocids
 }
 
 func GetBackendTlsEnabled(i *networkingv1.Ingress) bool {

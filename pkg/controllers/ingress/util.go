@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"github.com/oracle/oci-go-sdk/v65/certificates"
 	"github.com/oracle/oci-go-sdk/v65/certificatesmanagement"
+	"github.com/oracle/oci-go-sdk/v65/common"
 	ociloadbalancer "github.com/oracle/oci-go-sdk/v65/loadbalancer"
 	"github.com/oracle/oci-native-ingress-controller/pkg/client"
 	"github.com/oracle/oci-native-ingress-controller/pkg/state"
@@ -28,6 +29,8 @@ import (
 	"reflect"
 	"strings"
 )
+
+const listenerMtlsVerifyDepth = 3
 
 const (
 	certificateVersionsToPreserveCount = 5
@@ -224,7 +227,7 @@ func GetSSLConfigForBackendSet(namespace string, artifactType string, artifact s
 }
 
 func GetSSLConfigForListener(namespace string, listener *ociloadbalancer.Listener, artifactType string, artifact string,
-	compartmentId string, secretLister v1.SecretLister, client *client.WrapperClient) (*ociloadbalancer.SslConfigurationDetails, error) {
+	mtlsConfig state.MtlsConfig, compartmentId string, secretLister v1.SecretLister, client *client.WrapperClient) (*ociloadbalancer.SslConfigurationDetails, error) {
 	var currentCertificateId string
 	var newCertificateId string
 
@@ -249,8 +252,32 @@ func GetSSLConfigForListener(namespace string, listener *ociloadbalancer.Listene
 	if newCertificateId != "" {
 		certificateIds := []string{newCertificateId}
 		listenerSslConfig = &ociloadbalancer.SslConfigurationDetails{CertificateIds: certificateIds}
+		if len(mtlsConfig.TrustedCertificateAuthorityIds) > 0 {
+			listenerSslConfig.TrustedCertificateAuthorityIds = mtlsConfig.TrustedCertificateAuthorityIds
+			listenerSslConfig.VerifyDepth = common.Int(listenerMtlsVerifyDepth)
+			listenerSslConfig.VerifyPeerCertificate = common.Bool(true)
+		}
 	}
 	return listenerSslConfig, nil
+}
+
+func listenerSslConfigNeedsUpdate(current *ociloadbalancer.SslConfiguration, desired *ociloadbalancer.SslConfigurationDetails) bool {
+	if current == nil || desired == nil {
+		return current != nil || desired != nil
+	}
+	if !reflect.DeepEqual(current.CertificateIds, desired.CertificateIds) {
+		return true
+	}
+
+	currentMtlsEnabled := current.VerifyPeerCertificate != nil && *current.VerifyPeerCertificate
+	desiredMtlsEnabled := desired.VerifyPeerCertificate != nil && *desired.VerifyPeerCertificate
+	if currentMtlsEnabled != desiredMtlsEnabled {
+		return true
+	}
+
+	return desiredMtlsEnabled &&
+		(!reflect.DeepEqual(current.TrustedCertificateAuthorityIds, desired.TrustedCertificateAuthorityIds) ||
+			!reflect.DeepEqual(current.VerifyDepth, desired.VerifyDepth))
 }
 
 // ensureCertificateForListener creates/updates a certificate for Listeners, when the artifact is of type secret
