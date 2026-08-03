@@ -540,17 +540,22 @@ To require client certificates at an HTTPS listener, add the `client-ca-ocids`
 annotation to the Ingress. Its value is a comma-separated list of OCI
 Certificate Authority or CA Bundle OCIDs trusted to sign client certificates.
 The Ingress must also configure TLS through `spec.tls` or `certificate-ocid`.
-Client certificate chains are verified to a maximum depth of three, supporting
-the client certificate plus up to two intermediate certificates.
+The optional `client-ca-verify-depth` annotation sets the maximum peer
+certificate chain verification depth and must be a positive integer. It defaults
+to three when omitted. Configure it to match the client certificate chain; for
+example, use one for a client certificate signed directly by a root CA, or two
+when the chain includes one intermediate CA.
 
-All Ingresses sharing a listener port must specify the same client CA list,
-because client-certificate validation is configured on the listener, not per
-hostname or path. Remove the annotation to disable mTLS.
+All Ingresses sharing a listener port must specify the same client CA list and
+verify depth, because client-certificate validation is configured on the
+listener, not per hostname or path. Remove both mTLS annotations to disable
+mTLS.
 
 ```
 metadata:
   annotations:
     oci-native-ingress.oraclecloud.com/client-ca-ocids: "ocid1.certificateauthority.oc1..example,ocid1.cabundle.oc1..example"
+    oci-native-ingress.oraclecloud.com/client-ca-verify-depth: "2"
 ```
 
 #### Custom Health Checker

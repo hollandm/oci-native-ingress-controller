@@ -329,13 +329,13 @@ func TestGetSSLConfigForListener(t *testing.T) {
 	Expect(sslConfig.CertificateIds[0]).Should(Equal("certificate"))
 
 	// Listener + secret
-	sslConfig, err = GetSSLConfigForListener(namespace, &listener, state.ArtifactTypeSecret, "secret-cert", state.MtlsConfig{TrustedCertificateAuthorityIds: []string{"client-ca"}}, "", secretLister, mockClient)
+	sslConfig, err = GetSSLConfigForListener(namespace, &listener, state.ArtifactTypeSecret, "secret-cert", state.MtlsConfig{TrustedCertificateAuthorityIds: []string{"client-ca"}, VerifyDepth: 2}, "", secretLister, mockClient)
 	Expect(err).Should(BeNil())
 	Expect(sslConfig != nil).Should(BeTrue())
 	Expect(len(sslConfig.CertificateIds)).Should(Equal(1))
 	Expect(sslConfig.CertificateIds[0]).Should(Equal("id"))
 	Expect(sslConfig.TrustedCertificateAuthorityIds).Should(Equal([]string{"client-ca"}))
-	Expect(*sslConfig.VerifyDepth).Should(Equal(listenerMtlsVerifyDepth))
+	Expect(*sslConfig.VerifyDepth).Should(Equal(2))
 	Expect(*sslConfig.VerifyPeerCertificate).Should(BeTrue())
 
 }
@@ -345,7 +345,7 @@ func TestListenerSslConfigNeedsUpdate(t *testing.T) {
 
 	current := &ociloadbalancer.SslConfiguration{
 		CertificateIds:        []string{"certificate"},
-		VerifyDepth:           common.Int(listenerMtlsVerifyDepth),
+		VerifyDepth:           common.Int(util.DefaultListenerMtlsVerifyDepth),
 		VerifyPeerCertificate: common.Bool(false),
 		CipherSuiteName:       common.String("existing-cipher"),
 	}
@@ -357,7 +357,7 @@ func TestListenerSslConfigNeedsUpdate(t *testing.T) {
 	current.VerifyPeerCertificate = common.Bool(true)
 	current.TrustedCertificateAuthorityIds = []string{"client-ca"}
 	desired.VerifyPeerCertificate = common.Bool(true)
-	desired.VerifyDepth = common.Int(listenerMtlsVerifyDepth)
+	desired.VerifyDepth = common.Int(util.DefaultListenerMtlsVerifyDepth)
 	desired.TrustedCertificateAuthorityIds = []string{"client-ca"}
 	Expect(listenerSslConfigNeedsUpdate(current, desired)).Should(BeFalse())
 

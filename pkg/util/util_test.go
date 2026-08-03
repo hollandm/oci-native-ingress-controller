@@ -333,6 +333,28 @@ func TestGetListenerMtlsCaOcids(t *testing.T) {
 	Expect(GetListenerMtlsCaOcids(&i)).To(BeNil())
 }
 
+func TestGetListenerMtlsVerifyDepth(t *testing.T) {
+	RegisterTestingT(t)
+	ingress := networkingv1.Ingress{}
+
+	verifyDepth, err := GetListenerMtlsVerifyDepth(&ingress)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(verifyDepth).To(Equal(DefaultListenerMtlsVerifyDepth))
+
+	ingress.Annotations = map[string]string{IngressListenerMtlsVerifyDepthAnnotation: " 2 "}
+	verifyDepth, err = GetListenerMtlsVerifyDepth(&ingress)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(verifyDepth).To(Equal(2))
+
+	ingress.Annotations[IngressListenerMtlsVerifyDepthAnnotation] = "0"
+	_, err = GetListenerMtlsVerifyDepth(&ingress)
+	Expect(err).To(HaveOccurred())
+
+	ingress.Annotations[IngressListenerMtlsVerifyDepthAnnotation] = "invalid"
+	_, err = GetListenerMtlsVerifyDepth(&ingress)
+	Expect(err).To(HaveOccurred())
+}
+
 func TestGetBackendTlsEnabled(t *testing.T) {
 	RegisterTestingT(t)
 	i := networkingv1.Ingress{

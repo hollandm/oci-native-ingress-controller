@@ -30,8 +30,6 @@ import (
 	"strings"
 )
 
-const listenerMtlsVerifyDepth = 3
-
 const (
 	certificateVersionsToPreserveCount = 5
 )
@@ -254,7 +252,7 @@ func GetSSLConfigForListener(namespace string, listener *ociloadbalancer.Listene
 		listenerSslConfig = &ociloadbalancer.SslConfigurationDetails{CertificateIds: certificateIds}
 		if len(mtlsConfig.TrustedCertificateAuthorityIds) > 0 {
 			listenerSslConfig.TrustedCertificateAuthorityIds = mtlsConfig.TrustedCertificateAuthorityIds
-			listenerSslConfig.VerifyDepth = common.Int(listenerMtlsVerifyDepth)
+			listenerSslConfig.VerifyDepth = common.Int(mtlsConfig.VerifyDepth)
 			listenerSslConfig.VerifyPeerCertificate = common.Bool(true)
 		}
 	}
