@@ -324,10 +324,12 @@ func TestGetListenerTlsCertificateOcid(t *testing.T) {
 
 func TestGetListenerMtlsCaOcids(t *testing.T) {
 	RegisterTestingT(t)
+	caOcid := "ocid1.certificateauthority.oc1..example"
+	caBundleOcid := "ocid1.cabundle.oc1..example"
 	i := networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
-		IngressListenerMtlsCaOcidAnnotation: " ca-one,ca-two, , ca-three ",
+		IngressListenerMtlsCaOcidAnnotation: " " + caBundleOcid + "," + caOcid + ", ," + caBundleOcid + " ",
 	}}}
-	Expect(GetListenerMtlsCaOcids(&i)).Should(Equal([]string{"ca-one", "ca-two", "ca-three"}))
+	Expect(GetListenerMtlsCaOcids(&i)).Should(Equal([]string{caBundleOcid, caOcid}))
 
 	i.Annotations = nil
 	Expect(GetListenerMtlsCaOcids(&i)).To(BeNil())

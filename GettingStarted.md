@@ -539,6 +539,7 @@ spec:
 To require client certificates at an HTTPS listener, add the `client-ca-ocids`
 annotation to the Ingress. Its value is a comma-separated list of OCI
 Certificate Authority or CA Bundle OCIDs trusted to sign client certificates.
+Duplicate OCIDs are ignored, and their order does not matter.
 The Ingress must also configure TLS through `spec.tls` or `certificate-ocid`.
 The optional `client-ca-verify-depth` annotation sets the maximum peer
 certificate chain verification depth and must be a positive integer. It defaults

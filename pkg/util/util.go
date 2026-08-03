@@ -64,8 +64,8 @@ const (
 	IngressListenerTlsCertificateAnnotation = "oci-native-ingress.oraclecloud.com/certificate-ocid"
 	IngressBackendTlsEnabledAnnotation      = "oci-native-ingress.oraclecloud.com/backend-tls-enabled"
 	// IngressListenerMtlsCaOcidAnnotation configures client certificate validation on
-	// the TLS listener. The value is a comma-separated list of OCI Certificate
-	// Authority or CA Bundle OCIDs, which permits CA rotation without downtime.
+	// the TLS listener. The value is a comma-separated list of OCI Certificates
+	// service CA or CA bundle OCIDs.
 	IngressListenerMtlsCaOcidAnnotation      = "oci-native-ingress.oraclecloud.com/client-ca-ocids"
 	IngressListenerMtlsVerifyDepthAnnotation = "oci-native-ingress.oraclecloud.com/client-ca-verify-depth"
 	DefaultListenerMtlsVerifyDepth           = 3
@@ -323,13 +323,16 @@ func GetListenerMtlsCaOcids(i *networkingv1.Ingress) []string {
 		return nil
 	}
 
-	var ocids []string
+	ocids := sets.NewString()
 	for _, ocid := range strings.Split(value, ",") {
 		if trimmed := strings.TrimSpace(ocid); trimmed != "" {
-			ocids = append(ocids, trimmed)
+			ocids.Insert(trimmed)
 		}
 	}
-	return ocids
+	if ocids.Len() == 0 {
+		return nil
+	}
+	return ocids.List()
 }
 
 // GetListenerMtlsVerifyDepth returns the configured positive verification depth,

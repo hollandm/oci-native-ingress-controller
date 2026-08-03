@@ -93,6 +93,9 @@ func TestValidateMtlsConfig(t *testing.T) {
 	Expect(listenerMtlsConfigMap[443].TrustedCertificateAuthorityIds).To(Equal([]string{"client-ca-one", "client-ca-two"}))
 	Expect(listenerMtlsConfigMap[443].VerifyDepth).To(Equal(util.DefaultListenerMtlsVerifyDepth))
 
+	ingress.Annotations[util.IngressListenerMtlsCaOcidAnnotation] = "client-ca-two, client-ca-one"
+	Expect(validateMtlsConfig(ingress, 443, listenerTLSConfigMap, listenerMtlsConfigMap)).To(Succeed())
+
 	ingress.Annotations[util.IngressListenerMtlsVerifyDepthAnnotation] = "2"
 	err := validateMtlsConfig(ingress, 443, listenerTLSConfigMap, listenerMtlsConfigMap)
 	Expect(err).To(MatchError(fmt.Sprintf(MtlsConflictMessage, 443)))

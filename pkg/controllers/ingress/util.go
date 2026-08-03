@@ -17,6 +17,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"reflect"
+	"strings"
+
 	"github.com/oracle/oci-go-sdk/v65/certificates"
 	"github.com/oracle/oci-go-sdk/v65/certificatesmanagement"
 	"github.com/oracle/oci-go-sdk/v65/common"
@@ -24,10 +27,9 @@ import (
 	"github.com/oracle/oci-native-ingress-controller/pkg/client"
 	"github.com/oracle/oci-native-ingress-controller/pkg/state"
 	"github.com/oracle/oci-native-ingress-controller/pkg/util"
+	"k8s.io/apimachinery/pkg/util/sets"
 	v1 "k8s.io/client-go/listers/core/v1"
 	"k8s.io/klog/v2"
-	"reflect"
-	"strings"
 )
 
 const (
@@ -274,7 +276,7 @@ func listenerSslConfigNeedsUpdate(current *ociloadbalancer.SslConfiguration, des
 	}
 
 	return desiredMtlsEnabled &&
-		(!reflect.DeepEqual(current.TrustedCertificateAuthorityIds, desired.TrustedCertificateAuthorityIds) ||
+		(!sets.NewString(current.TrustedCertificateAuthorityIds...).Equal(sets.NewString(desired.TrustedCertificateAuthorityIds...)) ||
 			!reflect.DeepEqual(current.VerifyDepth, desired.VerifyDepth))
 }
 

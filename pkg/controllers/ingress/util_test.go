@@ -358,13 +358,14 @@ func TestListenerSslConfigNeedsUpdate(t *testing.T) {
 	current.TrustedCertificateAuthorityIds = []string{"client-ca"}
 	desired.VerifyPeerCertificate = common.Bool(true)
 	desired.VerifyDepth = common.Int(util.DefaultListenerMtlsVerifyDepth)
-	desired.TrustedCertificateAuthorityIds = []string{"client-ca"}
+	desired.TrustedCertificateAuthorityIds = []string{"client-ca-two", "client-ca-one"}
+	current.TrustedCertificateAuthorityIds = []string{"client-ca-one", "client-ca-two"}
 	Expect(listenerSslConfigNeedsUpdate(current, desired)).Should(BeFalse())
 
 	desired.TrustedCertificateAuthorityIds = []string{"different-client-ca"}
 	Expect(listenerSslConfigNeedsUpdate(current, desired)).Should(BeTrue())
 
-	desired.TrustedCertificateAuthorityIds = []string{"client-ca"}
+	desired.TrustedCertificateAuthorityIds = []string{"client-ca-one", "client-ca-two"}
 	desired.VerifyPeerCertificate = nil
 	desired.VerifyDepth = nil
 	Expect(listenerSslConfigNeedsUpdate(current, desired)).Should(BeTrue())
