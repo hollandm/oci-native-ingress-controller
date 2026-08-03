@@ -96,6 +96,7 @@ func inits(ctx context.Context, ingressClassList *networkingv1.IngressClassList,
 	fakeRecorder := events.NewFakeRecorder(10)
 	c := NewController("oci.oraclecloud.com/native-ingress-controller", "", ingressClassInformer,
 		ingressInformer, saInformer, serviceLister, secretInformer, fakeClient, nil, nil, false, fakeRecorder)
+	waitForAndDrainInitialIngressEvents(c, len(ingressList.Items))
 	return c
 }
 
@@ -126,8 +127,23 @@ func initsWithCustomLB(ctx context.Context, ingressClassList *networkingv1.Ingre
 		Cache:               NewMockCacheStore(wrapperClient),
 	}
 	fakeRecorder := events.NewFakeRecorder(10)
-	return NewController("oci.oraclecloud.com/native-ingress-controller", "", ingressClassInformer,
+	c := NewController("oci.oraclecloud.com/native-ingress-controller", "", ingressClassInformer,
 		ingressInformer, saInformer, serviceLister, secretInformer, fakeClient, nil, nil, false, fakeRecorder)
+	waitForAndDrainInitialIngressEvents(c, len(ingressList.Items))
+	return c
+}
+
+func waitForAndDrainInitialIngressEvents(c *Controller, expected int) {
+	Eventually(func() int {
+		return c.queue.Len()
+	}).Should(Equal(expected))
+
+	for c.queue.Len() > 0 {
+		item, shutdown := c.queue.Get()
+		Expect(shutdown).To(BeFalse())
+		c.queue.Done(item)
+		c.queue.Forget(item)
+	}
 }
 
 // Mock that returns a listener with nil Protocol
