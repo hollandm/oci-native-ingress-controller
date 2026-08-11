@@ -16,10 +16,12 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/loadbalancer"
+	"github.com/oracle/oci-native-ingress-controller/api/v1beta1"
 	"github.com/oracle/oci-native-ingress-controller/pkg/util"
 	v1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/informers"
 	fakeclientset "k8s.io/client-go/kubernetes/fake"
 	corelisters "k8s.io/client-go/listers/core/v1"
@@ -117,6 +119,185 @@ func TestValidateMtlsConfig(t *testing.T) {
 
 	ingress.Annotations[util.IngressListenerMtlsConfigAnnotation] = `{"trustedCertificateAuthorityIds":["client-ca"]}`
 	Expect(validateMtlsConfig(ingress, 8443, listenerTLSConfigMap, map[int32]MtlsConfig{})).To(MatchError(fmt.Sprintf(MtlsRequiresTlsMessage, 8443)))
+
+	ingress.Annotations[util.IngressListenerMtlsConfigAnnotation] = `{"enabled":false}`
+	disabledConfigMap := map[int32]MtlsConfig{}
+	Expect(validateMtlsConfig(ingress, 443, listenerTLSConfigMap, disabledConfigMap)).To(Succeed())
+	Expect(disabledConfigMap[443]).To(Equal(MtlsConfig{}))
+}
+
+func TestBuildStateAppliesGlobalAndPortListenerDefaultsWithoutSelectingPort(t *testing.T) {
+	RegisterTestingT(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ingressClassList := util.GetIngressClassList()
+	ingress := makeIngress("listener-defaults", nil, "listener-defaults", 8080)
+	ingressList := &networkingv1.IngressList{Items: []networkingv1.Ingress{ingress}}
+	services := util.GetServiceListResource("default", "listener-defaults", 8080)
+	ingressClassLister, ingressLister, serviceLister := setUp(ctx, ingressClassList, ingressList, services)
+
+	certificateID := "class-certificate"
+	verifyDepth := int32(2)
+	parameters := &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+		ListenerDefaults: &v1beta1.ListenerConfig{
+			Protocol: util.ProtocolHTTP,
+			TLS: &v1beta1.ListenerTLSConfig{
+				CertificateId: &certificateID,
+				ClientAuthentication: &v1beta1.ListenerClientAuthenticationConfig{
+					TrustedCertificateAuthorityIds: []string{"client-ca-two", "client-ca-one"},
+				},
+			},
+		},
+		ListenerPortDefaults: []v1beta1.ListenerPortDefault{{
+			Port: 8080,
+			ListenerConfig: v1beta1.ListenerConfig{
+				Protocol: util.ProtocolHTTP2,
+				TLS: &v1beta1.ListenerTLSConfig{ClientAuthentication: &v1beta1.ListenerClientAuthenticationConfig{
+					VerifyDepth: &verifyDepth,
+				}},
+			},
+		}},
+	}}
+
+	stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister, parameters, nil)
+	Expect(stateStore.BuildState(&ingressClassList.Items[0])).To(Succeed())
+	Expect(stateStore.GetAllListenersForIngressClass()).To(Equal(sets.NewInt32(8080)))
+	Expect(stateStore.GetListenerProtocol(8080)).To(Equal(util.ProtocolHTTP2))
+	artifact, artifactType := stateStore.GetTLSConfigForListener(8080)
+	Expect(artifact).To(Equal(certificateID))
+	Expect(artifactType).To(Equal(ArtifactTypeCertificate))
+	Expect(stateStore.GetMtlsConfigForListener(8080)).To(Equal(MtlsConfig{
+		TrustedCertificateAuthorityIds: []string{"client-ca-one", "client-ca-two"},
+		VerifyDepth:                    2,
+	}))
+	Expect(stateStore.IngressGroupState.BackendSetTLSConfigMap).To(BeEmpty(),
+		"listener certificate defaults must not configure backend-set TLS")
+}
+
+func TestBuildStateIngressTLSAndMtlsOverrideClassDefaults(t *testing.T) {
+	RegisterTestingT(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ingressClassList := util.GetIngressClassList()
+	ingress := makeIngress("listener-overrides", map[string]string{
+		util.IngressProtocolAnnotation:           util.ProtocolHTTP,
+		util.IngressListenerMtlsConfigAnnotation: `{"enabled":false}`,
+	}, "listener-overrides", 8443)
+	ingress.Spec.Rules[0].Host = "api.example.com"
+	ingress.Spec.TLS = []networkingv1.IngressTLS{{
+		Hosts:      []string{"api.example.com"},
+		SecretName: "ingress-secret",
+	}}
+	ingressList := &networkingv1.IngressList{Items: []networkingv1.Ingress{ingress}}
+	services := util.GetServiceListResource("default", "listener-overrides", 8443)
+	ingressClassLister, ingressLister, serviceLister := setUp(ctx, ingressClassList, ingressList, services)
+
+	certificateID := "class-certificate"
+	parameters := &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+		ListenerDefaults: &v1beta1.ListenerConfig{
+			Protocol: util.ProtocolHTTP2,
+			TLS: &v1beta1.ListenerTLSConfig{
+				CertificateId: &certificateID,
+				ClientAuthentication: &v1beta1.ListenerClientAuthenticationConfig{
+					TrustedCertificateAuthorityIds: []string{"class-client-ca"},
+				},
+			},
+		},
+	}}
+
+	stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister, parameters, nil)
+	Expect(stateStore.BuildState(&ingressClassList.Items[0])).To(Succeed())
+	Expect(stateStore.GetListenerProtocol(8443)).To(Equal(util.ProtocolHTTP))
+	artifact, artifactType := stateStore.GetTLSConfigForListener(8443)
+	Expect(artifact).To(Equal("ingress-secret"))
+	Expect(artifactType).To(Equal(ArtifactTypeSecret))
+	Expect(stateStore.GetMtlsConfigForListener(8443)).To(Equal(MtlsConfig{}))
+	backendSetName := util.GenerateBackendSetName("default", "listener-overrides", 8443)
+	backendArtifact, backendArtifactType := stateStore.GetTLSConfigForBackendSet(backendSetName)
+	Expect(backendArtifact).To(Equal("ingress-secret"))
+	Expect(backendArtifactType).To(Equal(ArtifactTypeSecret))
+}
+
+func TestBuildStateUnusedPortDefaultsDoNotCreateListeners(t *testing.T) {
+	RegisterTestingT(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ingressClassList := util.GetIngressClassList()
+	ingress := makeIngress("unused-listener-default", nil, "unused-listener-default", 8080)
+	ingressList := &networkingv1.IngressList{Items: []networkingv1.Ingress{ingress}}
+	services := util.GetServiceListResource("default", "unused-listener-default", 8080)
+	ingressClassLister, ingressLister, serviceLister := setUp(ctx, ingressClassList, ingressList, services)
+
+	certificateID := "unused-certificate"
+	parameters := &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+		ListenerPortDefaults: []v1beta1.ListenerPortDefault{{
+			Port: 443,
+			ListenerConfig: v1beta1.ListenerConfig{TLS: &v1beta1.ListenerTLSConfig{
+				CertificateId: &certificateID,
+			}},
+		}},
+	}}
+
+	stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister, parameters, nil)
+	Expect(stateStore.BuildState(&ingressClassList.Items[0])).To(Succeed())
+	Expect(stateStore.GetAllListenersForIngressClass()).To(Equal(sets.NewInt32(8080)))
+	Expect(stateStore.IngressGroupState.ListenerTLSConfigMap).To(BeEmpty())
+}
+
+func TestBuildStateClassTCPDefaultKeepsIngressTLSFieldsIgnored(t *testing.T) {
+	RegisterTestingT(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ingressClassList := util.GetIngressClassList()
+	ingress := makeIngress("tcp-listener-default", map[string]string{
+		util.IngressListenerTlsCertificateAnnotation: "ingress-certificate",
+	}, "tcp-listener-default", 8080)
+	ingress.Spec.Rules[0].Host = "tcp.example.com"
+	ingress.Spec.TLS = []networkingv1.IngressTLS{{
+		Hosts:      []string{"tcp.example.com"},
+		SecretName: "ingress-secret",
+	}}
+	ingressList := &networkingv1.IngressList{Items: []networkingv1.Ingress{ingress}}
+	services := util.GetServiceListResource("default", "tcp-listener-default", 8080)
+	ingressClassLister, ingressLister, serviceLister := setUp(ctx, ingressClassList, ingressList, services)
+
+	classCertificateID := "class-certificate"
+	parameters := &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+		ListenerDefaults: &v1beta1.ListenerConfig{
+			Protocol: util.ProtocolTCP,
+			TLS:      &v1beta1.ListenerTLSConfig{CertificateId: &classCertificateID},
+		},
+	}}
+
+	stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister, parameters, nil)
+	Expect(stateStore.BuildState(&ingressClassList.Items[0])).To(Succeed())
+	Expect(stateStore.GetListenerProtocol(8080)).To(Equal(util.ProtocolTCP))
+	artifact, artifactType := stateStore.GetTLSConfigForListener(8080)
+	Expect(artifact).To(Equal(classCertificateID))
+	Expect(artifactType).To(Equal(ArtifactTypeCertificate))
+	Expect(stateStore.IngressGroupState.BackendSetTLSConfigMap).To(BeEmpty())
+	backendSetName := util.GenerateBackendSetName("default", "tcp-listener-default", 8080)
+	Expect(stateStore.GetListenerDefaultBackendSet(8080)).To(Equal(backendSetName))
+}
+
+func TestBuildStateRejectsDuplicateListenerPortDefaultsWithoutIngresses(t *testing.T) {
+	RegisterTestingT(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ingressClassList := util.GetIngressClassList()
+	ingressClassLister, ingressLister, serviceLister := setUp(ctx, ingressClassList, &networkingv1.IngressList{}, &v1.ServiceList{})
+	parameters := &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+		ListenerPortDefaults: []v1beta1.ListenerPortDefault{{Port: 443}, {Port: 443}},
+	}}
+
+	stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister, parameters, nil)
+	Expect(stateStore.BuildState(&ingressClassList.Items[0])).To(MatchError(
+		"validation failure: duplicate listenerPortDefaults entry for port 443"))
 }
 
 func TestListenerWithSameSecrets(t *testing.T) {

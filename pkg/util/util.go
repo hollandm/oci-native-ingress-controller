@@ -318,18 +318,22 @@ func GetListenerTlsCertificateOcid(i *networkingv1.Ingress) *string {
 
 // ListenerMtlsConfig is the normalized listener mTLS annotation value.
 type ListenerMtlsConfig struct {
+	Enabled                        bool     `json:"enabled"`
 	TrustedCertificateAuthorityIds []string `json:"trustedCertificateAuthorityIds"`
 	VerifyDepth                    int      `json:"verifyDepth"`
 }
 
 type listenerMtlsConfigJSON struct {
+	Enabled                        *bool    `json:"enabled,omitempty"`
 	TrustedCertificateAuthorityIds []string `json:"trustedCertificateAuthorityIds"`
 	VerifyDepth                    *int     `json:"verifyDepth,omitempty"`
 }
 
 // GetListenerMtlsConfig parses and normalizes listener mTLS configuration.
-// A missing annotation disables mTLS; a present annotation must contain at
-// least one trusted CA and may omit verifyDepth to use the default.
+// A missing annotation leaves mTLS unspecified. A present annotation defaults
+// enabled to true; enabled:false explicitly disables an inherited class
+// default. Enabled configurations require at least one trusted CA and may omit
+// verifyDepth to use the default.
 func GetListenerMtlsConfig(i *networkingv1.Ingress) (*ListenerMtlsConfig, error) {
 	if i == nil || i.Annotations == nil {
 		return nil, nil
@@ -355,6 +359,14 @@ func GetListenerMtlsConfig(i *networkingv1.Ingress) (*ListenerMtlsConfig, error)
 		return nil, fmt.Errorf("invalid JSON in %s: %w", IngressListenerMtlsConfigAnnotation, err)
 	}
 
+	enabled := true
+	if parsed.Enabled != nil {
+		enabled = *parsed.Enabled
+	}
+	if !enabled {
+		return &ListenerMtlsConfig{Enabled: false}, nil
+	}
+
 	ocids := sets.NewString()
 	for _, ocid := range parsed.TrustedCertificateAuthorityIds {
 		if trimmed := strings.TrimSpace(ocid); trimmed != "" {
@@ -374,6 +386,7 @@ func GetListenerMtlsConfig(i *networkingv1.Ingress) (*ListenerMtlsConfig, error)
 	}
 
 	return &ListenerMtlsConfig{
+		Enabled:                        true,
 		TrustedCertificateAuthorityIds: ocids.List(),
 		VerifyDepth:                    verifyDepth,
 	}, nil

@@ -342,13 +342,22 @@ func TestGetListenerMtlsConfig(t *testing.T) {
 	}`}
 	config, err = GetListenerMtlsConfig(&ingress)
 	Expect(err).NotTo(HaveOccurred())
+	Expect(config.Enabled).To(BeTrue())
 	Expect(config.TrustedCertificateAuthorityIds).To(Equal([]string{caBundleOcid, caOcid}))
 	Expect(config.VerifyDepth).To(Equal(2))
 
 	ingress.Annotations[IngressListenerMtlsConfigAnnotation] = `{"trustedCertificateAuthorityIds":["client-ca"]}`
 	config, err = GetListenerMtlsConfig(&ingress)
 	Expect(err).NotTo(HaveOccurred())
+	Expect(config.Enabled).To(BeTrue())
 	Expect(config.VerifyDepth).To(Equal(DefaultListenerMtlsVerifyDepth))
+
+	ingress.Annotations[IngressListenerMtlsConfigAnnotation] = `{"enabled":false}`
+	config, err = GetListenerMtlsConfig(&ingress)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(config.Enabled).To(BeFalse())
+	Expect(config.TrustedCertificateAuthorityIds).To(BeEmpty())
+	Expect(config.VerifyDepth).To(BeZero())
 
 	invalidValues := []string{
 		``,

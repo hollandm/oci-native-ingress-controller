@@ -12,8 +12,10 @@ package state
 import (
 	"fmt"
 	"reflect"
+	"strings"
 
 	ociloadbalancer "github.com/oracle/oci-go-sdk/v65/loadbalancer"
+	"github.com/oracle/oci-native-ingress-controller/api/v1beta1"
 	"github.com/oracle/oci-native-ingress-controller/pkg/metric"
 	"github.com/oracle/oci-native-ingress-controller/pkg/util"
 	"github.com/pkg/errors"
@@ -52,12 +54,13 @@ type MtlsConfig struct {
 }
 
 type StateStore struct {
-	IngressClassLister networkinglisters.IngressClassLister
-	IngressLister      networkinglisters.IngressLister
-	ServiceLister      corelisters.ServiceLister
-	IngressGroupState  IngressClassState
-	IngressState       map[string]IngressState
-	metricsCollector   *metric.IngressCollector
+	IngressClassLister     networkinglisters.IngressClassLister
+	IngressLister          networkinglisters.IngressLister
+	ServiceLister          corelisters.ServiceLister
+	IngressGroupState      IngressClassState
+	IngressState           map[string]IngressState
+	ingressClassParameters *v1beta1.IngressClassParameters
+	metricsCollector       *metric.IngressCollector
 }
 
 type IngressClassState struct {
@@ -91,13 +94,23 @@ type SessionPersistence struct {
 func NewStateStore(ingressClassLister networkinglisters.IngressClassLister,
 	ingressLister networkinglisters.IngressLister,
 	serviceLister corelisters.ServiceLister, collector *metric.IngressCollector) *StateStore {
+	return NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister, nil, collector)
+}
+
+// NewStateStoreWithIngressClassParameters constructs a state store that can
+// apply class-wide and per-port listener defaults. NewStateStore retains its
+// original signature for source compatibility.
+func NewStateStoreWithIngressClassParameters(ingressClassLister networkinglisters.IngressClassLister,
+	ingressLister networkinglisters.IngressLister, serviceLister corelisters.ServiceLister,
+	parameters *v1beta1.IngressClassParameters, collector *metric.IngressCollector) *StateStore {
 	return &StateStore{
-		IngressClassLister: ingressClassLister,
-		IngressLister:      ingressLister,
-		ServiceLister:      serviceLister,
-		IngressGroupState:  IngressClassState{},
-		IngressState:       map[string]IngressState{},
-		metricsCollector:   collector,
+		IngressClassLister:     ingressClassLister,
+		IngressLister:          ingressLister,
+		ServiceLister:          serviceLister,
+		IngressGroupState:      IngressClassState{},
+		IngressState:           map[string]IngressState{},
+		ingressClassParameters: parameters,
+		metricsCollector:       collector,
 	}
 }
 
@@ -105,6 +118,9 @@ func (s *StateStore) BuildState(ingressClass *networkingv1.IngressClass) error {
 
 	startBuildTime := util.GetCurrentTimeInUnixMillis()
 	klog.Infof("Starting to build state for ingress class %s", ingressClass.Name)
+	if err := util.ValidateListenerDefaults(s.ingressClassParameters); err != nil {
+		return fmt.Errorf("validation failure: %w", err)
+	}
 	ingressList, err := s.IngressLister.List(labels.Everything())
 	if err != nil {
 		return errors.Wrap(err, "error listing ingress")
@@ -177,17 +193,19 @@ func (s *StateStore) BuildState(ingressClass *networkingv1.IngressClass) error {
 
 				desiredPorts.Insert(listenerPort)
 				allListeners.Insert(listenerPort)
+				listenerDefaults := util.ResolveListenerDefaults(s.ingressClassParameters, listenerPort)
+				listenerProtocol := util.DetermineListenerProtocol(ing, listenerDefaults)
 
 				bsName := util.GenerateBackendSetName(ing.Namespace, serviceName, servicePort)
 				desiredBackendSets.Insert(bsName)
 				allBackendSets.Insert(bsName)
 
-				err = validateListenerProtocol(ing, listenerProtocolMap, listenerPort)
+				err = validateListenerProtocolWithDefaults(ing, listenerDefaults, listenerProtocolMap, listenerPort)
 				if err != nil {
 					return err
 				}
 
-				err = validateListenerDefaultBackendSet(ing, listenerDefaultBsMap, listenerPort, bsName)
+				err = validateListenerDefaultBackendSetForProtocol(listenerProtocol, listenerDefaultBsMap, listenerPort, bsName)
 				if err != nil {
 					return err
 				}
@@ -207,12 +225,13 @@ func (s *StateStore) BuildState(ingressClass *networkingv1.IngressClass) error {
 					return err
 				}
 
-				err = validateTlsConfig(ing, listenerPort, bsName, host, listenerTLSConfigMap, bsTLSConfigMap, hostSecretMap)
+				err = validateTlsConfigWithDefaults(ing, listenerDefaults, listenerProtocol, listenerPort, bsName, host,
+					listenerTLSConfigMap, bsTLSConfigMap, hostSecretMap)
 				if err != nil {
 					return err
 				}
 
-				if err = validateMtlsConfig(ing, listenerPort, listenerTLSConfigMap, listenerMtlsConfigMap); err != nil {
+				if err = validateMtlsConfigWithDefaults(ing, listenerDefaults, listenerPort, listenerTLSConfigMap, listenerMtlsConfigMap); err != nil {
 					return err
 				}
 			}
@@ -249,45 +268,70 @@ func (s *StateStore) BuildState(ingressClass *networkingv1.IngressClass) error {
 
 func validateTlsConfig(ingress *networkingv1.Ingress, listenerPort int32, bsName string, host string, listenerTLSConfigMap map[int32]TlsConfig,
 	bsTLSConfigMap map[string]TlsConfig, hostSecretMap map[string]string) error {
-	bsTLSEnabled := util.GetBackendTlsEnabled(ingress)
-	certificateId := util.GetListenerTlsCertificateOcid(ingress)
+	return validateTlsConfigWithDefaults(ingress, v1beta1.ListenerConfig{}, util.GetIngressProtocol(ingress), listenerPort,
+		bsName, host, listenerTLSConfigMap, bsTLSConfigMap, hostSecretMap)
+}
 
-	if certificateId != nil && !util.IsIngressProtocolTCP(ingress) {
-		tlsPortDetail, ok := listenerTLSConfigMap[listenerPort]
-		if ok {
-			err := validatePortInUse(tlsPortDetail, "", certificateId, listenerPort)
-			if err != nil {
-				return errors.Wrap(err, "validating certificates")
-			}
-		}
-		config := TlsConfig{
-			Type:     ArtifactTypeCertificate,
-			Artifact: *certificateId,
-		}
-		listenerTLSConfigMap[listenerPort] = config
-		updateBackendTlsStatus(bsTLSEnabled, bsTLSConfigMap, bsName, config)
+func validateTlsConfigWithDefaults(ingress *networkingv1.Ingress, listenerDefaults v1beta1.ListenerConfig, protocol string,
+	listenerPort int32, bsName string, host string, listenerTLSConfigMap map[int32]TlsConfig,
+	bsTLSConfigMap map[string]TlsConfig, hostSecretMap map[string]string) error {
+	bsTLSEnabled := util.GetBackendTlsEnabled(ingress)
+
+	var incoming TlsConfig
+	configured := false
+	ingressConfigured := false
+	secretName := ""
+	if host != "" {
+		secretName = hostSecretMap[host]
 	}
 
-	if host != "" {
-		secretName, ok := hostSecretMap[host]
-
-		if ok && secretName != "" {
-			tlsPortDetail, ok := listenerTLSConfigMap[listenerPort]
-			if ok {
-				err := validatePortInUse(tlsPortDetail, secretName, nil, listenerPort)
-				if err != nil {
+	// Preserve the existing behavior that ignores Ingress TLS certificates and
+	// spec.tls for TCP. A class-level certificate is still an intentional
+	// listener default and may configure OCI's supported TLS-on-TCP mode.
+	if protocol != util.ProtocolTCP {
+		if certificateID, annotationConfigured := ingress.Annotations[util.IngressListenerTlsCertificateAnnotation]; annotationConfigured {
+			incoming = TlsConfig{Type: ArtifactTypeCertificate, Artifact: certificateID}
+			configured = true
+			ingressConfigured = true
+			if secretName != "" {
+				if err := validatePortInUse(incoming, secretName, nil, listenerPort); err != nil {
 					return errors.Wrap(err, "validating secrets")
 				}
 			}
-			config := TlsConfig{
-				Type:     ArtifactTypeSecret,
-				Artifact: secretName,
-			}
-			listenerTLSConfigMap[listenerPort] = config
-			updateBackendTlsStatus(bsTLSEnabled, bsTLSConfigMap, bsName, config)
+		} else if secretName != "" {
+			incoming = TlsConfig{Type: ArtifactTypeSecret, Artifact: secretName}
+			configured = true
+			ingressConfigured = true
 		}
 	}
 
+	if !configured && listenerDefaults.TLS != nil && listenerDefaults.TLS.CertificateId != nil {
+		incoming = TlsConfig{
+			Type:     ArtifactTypeCertificate,
+			Artifact: strings.TrimSpace(*listenerDefaults.TLS.CertificateId),
+		}
+		configured = true
+	}
+	if !configured {
+		return nil
+	}
+
+	if current, ok := listenerTLSConfigMap[listenerPort]; ok {
+		var err error
+		if incoming.Type == ArtifactTypeSecret {
+			err = validatePortInUse(current, incoming.Artifact, nil, listenerPort)
+		} else {
+			certificateID := incoming.Artifact
+			err = validatePortInUse(current, "", &certificateID, listenerPort)
+		}
+		if err != nil {
+			return errors.Wrap(err, "validating listener TLS configuration")
+		}
+	}
+	listenerTLSConfigMap[listenerPort] = incoming
+	if ingressConfigured {
+		updateBackendTlsStatus(bsTLSEnabled, bsTLSConfigMap, bsName, incoming)
+	}
 	return nil
 }
 
@@ -390,7 +434,12 @@ func validateBackendSetSessionPersistence(ingressResource *networkingv1.Ingress,
 }
 
 func validateListenerProtocol(ingressResource *networkingv1.Ingress, listenerProtocolMap map[int32]string, listenerPort int32) error {
-	protocol := util.GetIngressProtocol(ingressResource)
+	return validateListenerProtocolWithDefaults(ingressResource, v1beta1.ListenerConfig{}, listenerProtocolMap, listenerPort)
+}
+
+func validateListenerProtocolWithDefaults(ingressResource *networkingv1.Ingress, listenerDefaults v1beta1.ListenerConfig,
+	listenerProtocolMap map[int32]string, listenerPort int32) error {
+	protocol := util.DetermineListenerProtocol(ingressResource, listenerDefaults)
 
 	protocolCurrent, ok := listenerProtocolMap[listenerPort]
 	if ok && protocolCurrent != protocol {
@@ -403,7 +452,13 @@ func validateListenerProtocol(ingressResource *networkingv1.Ingress, listenerPro
 // backendSetName is ignored if ingress protocol is not TCP, uses default_ingress in that scenario
 func validateListenerDefaultBackendSet(ingressResource *networkingv1.Ingress,
 	listenerDefaultBsMap map[int32]string, listenerPort int32, backendSetName string) error {
-	if !util.IsIngressProtocolTCP(ingressResource) {
+	return validateListenerDefaultBackendSetForProtocol(util.GetIngressProtocol(ingressResource), listenerDefaultBsMap,
+		listenerPort, backendSetName)
+}
+
+func validateListenerDefaultBackendSetForProtocol(protocol string, listenerDefaultBsMap map[int32]string,
+	listenerPort int32, backendSetName string) error {
+	if protocol != util.ProtocolTCP {
 		backendSetName = util.DefaultBackendSetName
 	}
 
@@ -496,13 +551,29 @@ func validatePortInUse(listenerTLSConfig TlsConfig, secretName string, certifica
 }
 
 func validateMtlsConfig(ingress *networkingv1.Ingress, listenerPort int32, listenerTLSConfigMap map[int32]TlsConfig, listenerMtlsConfigMap map[int32]MtlsConfig) error {
-	parsed, err := util.GetListenerMtlsConfig(ingress)
+	return validateMtlsConfigWithDefaults(ingress, v1beta1.ListenerConfig{}, listenerPort, listenerTLSConfigMap,
+		listenerMtlsConfigMap)
+}
+
+func validateMtlsConfigWithDefaults(ingress *networkingv1.Ingress, listenerDefaults v1beta1.ListenerConfig,
+	listenerPort int32, listenerTLSConfigMap map[int32]TlsConfig, listenerMtlsConfigMap map[int32]MtlsConfig) error {
+	var parsed *util.ListenerMtlsConfig
+	var err error
+	if ingress != nil && ingress.Annotations != nil {
+		if _, configured := ingress.Annotations[util.IngressListenerMtlsConfigAnnotation]; configured {
+			parsed, err = util.GetListenerMtlsConfig(ingress)
+		} else {
+			parsed, err = util.GetListenerMtlsDefault(listenerDefaults)
+		}
+	} else {
+		parsed, err = util.GetListenerMtlsDefault(listenerDefaults)
+	}
 	if err != nil {
 		return fmt.Errorf("validation failure: listener port %d has invalid mTLS configuration: %w", listenerPort, err)
 	}
 
 	incoming := MtlsConfig{}
-	if parsed != nil {
+	if parsed != nil && parsed.Enabled {
 		incoming = MtlsConfig{
 			TrustedCertificateAuthorityIds: parsed.TrustedCertificateAuthorityIds,
 			VerifyDepth:                    parsed.VerifyDepth,
