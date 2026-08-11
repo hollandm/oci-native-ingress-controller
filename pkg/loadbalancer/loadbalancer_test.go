@@ -79,6 +79,12 @@ func TestLoadBalancerClient_CreateListener(t *testing.T) {
 	Expect(err).To(BeNil())
 	err = loadBalancerClient.CreateListener(context.TODO(), "id", 8080, util.ProtocolHTTP2, util.DefaultBackendSetName, &sslConfigDetail)
 	Expect(err).To(BeNil())
+	err = loadBalancerClient.CreateListener(context.TODO(), "id", 8080, util.ProtocolHTTP, util.DefaultBackendSetName, nil)
+	Expect(err).To(BeNil())
+	err = loadBalancerClient.CreateListener(context.TODO(), "id", 8080, util.ProtocolTCP, util.DefaultBackendSetName, nil)
+	Expect(err).To(BeNil())
+	err = loadBalancerClient.CreateListener(context.TODO(), "id", 8080, util.ProtocolHTTP2, util.DefaultBackendSetName, nil)
+	Expect(err).To(MatchError("no TLS configuration provided for a HTTP2 listener at port 8080"))
 
 }
 

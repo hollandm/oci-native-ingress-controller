@@ -276,7 +276,9 @@ func TestSyncListenerClearsStaleSSLConfigWhenTLSNotDesired(t *testing.T) {
 			ListenerDefaultBsMap: map[int32]string{
 				int32(port): defaultBackendSet,
 			},
-			ListenerTLSConfigMap: map[int32]state.TlsConfig{},
+			ListenerTLSConfigMap: map[int32]state.TlsConfig{
+				int32(port): {Type: state.ArtifactTypeCertificate, Artifact: ""},
+			},
 		},
 	}
 

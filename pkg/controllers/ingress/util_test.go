@@ -299,8 +299,13 @@ func TestGetSSLConfigForListener(t *testing.T) {
 	mockClient, err := c.GetClient(&MockConfigGetter{})
 	Expect(err).Should(BeNil())
 
+	// An explicit disabled-TLS sentinel does not create SSL configuration.
+	sslConfig, err := GetSSLConfigForListener(namespace, nil, state.ArtifactTypeCertificate, "", state.MtlsConfig{}, "", secretLister, mockClient)
+	Expect(err).Should(BeNil())
+	Expect(sslConfig).Should(BeNil())
+
 	//no listener for cert
-	sslConfig, err := GetSSLConfigForListener(namespace, nil, state.ArtifactTypeCertificate, "certificate", state.MtlsConfig{}, "", secretLister, mockClient)
+	sslConfig, err = GetSSLConfigForListener(namespace, nil, state.ArtifactTypeCertificate, "certificate", state.MtlsConfig{}, "", secretLister, mockClient)
 	Expect(err).Should(BeNil())
 	Expect(sslConfig != nil).Should(BeTrue())
 	Expect(len(sslConfig.CertificateIds)).Should(Equal(1))

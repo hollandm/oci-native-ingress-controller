@@ -32,6 +32,7 @@ const (
 	ArtifactTypeCertificate = "certificate"
 
 	PortConflictMessage              = "validation failure: service port %d configured with multiple certificates or secrets"
+	Http2RequiresTlsMessage          = "validation failure: listener port %d uses HTTP2 while TLS is explicitly disabled"
 	MtlsConflictMessage              = "validation failure: listener port %d configured with multiple mTLS configurations"
 	MtlsRequiresTlsMessage           = "validation failure: listener port %d enables mTLS without TLS"
 	HealthCheckerConflictMessage     = "validation failure: conflict with health checker configured for backend set %s"
@@ -305,6 +306,18 @@ func validateTlsConfigWithDefaults(ingress *networkingv1.Ingress, listenerDefaul
 		}
 	}
 
+	tlsExplicitlyDisabled := listenerTLSExplicitlyDisabled(listenerDefaults)
+	if tlsExplicitlyDisabled && protocol == util.ProtocolHTTP2 && (!ingressConfigured || incoming.Artifact == "") {
+		return fmt.Errorf(Http2RequiresTlsMessage, listenerPort)
+	}
+	if !configured && tlsExplicitlyDisabled {
+		// Keep an explicit disabled value in shared-listener state. Absence means
+		// that this Ingress did not configure TLS, while the empty certificate
+		// sentinel must conflict with another Ingress that enables TLS on the
+		// same listener port.
+		incoming = TlsConfig{Type: ArtifactTypeCertificate, Artifact: ""}
+		configured = true
+	}
 	if !configured && listenerDefaults.TLS != nil && listenerDefaults.TLS.CertificateId != nil {
 		incoming = TlsConfig{
 			Type:     ArtifactTypeCertificate,
@@ -333,6 +346,10 @@ func validateTlsConfigWithDefaults(ingress *networkingv1.Ingress, listenerDefaul
 		updateBackendTlsStatus(bsTLSEnabled, bsTLSConfigMap, bsName, incoming)
 	}
 	return nil
+}
+
+func listenerTLSExplicitlyDisabled(listenerDefaults v1beta1.ListenerConfig) bool {
+	return listenerDefaults.TLS != nil && listenerDefaults.TLS.Enabled != nil && !*listenerDefaults.TLS.Enabled
 }
 
 func updateBackendTlsStatus(bsTLSEnabled bool, bsTLSConfigMap map[string]TlsConfig, bsName string, config TlsConfig) {
@@ -563,10 +580,10 @@ func validateMtlsConfigWithDefaults(ingress *networkingv1.Ingress, listenerDefau
 		if _, configured := ingress.Annotations[util.IngressListenerMtlsConfigAnnotation]; configured {
 			parsed, err = util.GetListenerMtlsConfig(ingress)
 		} else {
-			parsed, err = util.GetListenerMtlsDefault(listenerDefaults)
+			parsed, err = getEffectiveListenerMtlsDefault(listenerDefaults, listenerPort, listenerTLSConfigMap)
 		}
 	} else {
-		parsed, err = util.GetListenerMtlsDefault(listenerDefaults)
+		parsed, err = getEffectiveListenerMtlsDefault(listenerDefaults, listenerPort, listenerTLSConfigMap)
 	}
 	if err != nil {
 		return fmt.Errorf("validation failure: listener port %d has invalid mTLS configuration: %w", listenerPort, err)
@@ -590,4 +607,17 @@ func validateMtlsConfigWithDefaults(ingress *networkingv1.Ingress, listenerDefau
 	}
 	listenerMtlsConfigMap[listenerPort] = incoming
 	return nil
+}
+
+func getEffectiveListenerMtlsDefault(listenerDefaults v1beta1.ListenerConfig, listenerPort int32,
+	listenerTLSConfigMap map[int32]TlsConfig) (*util.ListenerMtlsConfig, error) {
+	if listenerTLSExplicitlyDisabled(listenerDefaults) {
+		if tlsConfig, configured := listenerTLSConfigMap[listenerPort]; !configured || tlsConfig.Artifact == "" {
+			// Disabling the whole inherited TLS block also makes its inherited
+			// client-authentication settings dormant. An explicit Ingress mTLS
+			// annotation is parsed separately and still requires effective TLS.
+			return &util.ListenerMtlsConfig{Enabled: false}, nil
+		}
+	}
+	return util.GetListenerMtlsDefault(listenerDefaults)
 }

@@ -75,6 +75,10 @@ func MergeListenerConfig(base, override v1beta1.ListenerConfig) v1beta1.Listener
 	if result.TLS == nil {
 		result.TLS = &v1beta1.ListenerTLSConfig{}
 	}
+	if override.TLS.Enabled != nil {
+		enabled := *override.TLS.Enabled
+		result.TLS.Enabled = &enabled
+	}
 	if override.TLS.CertificateId != nil {
 		certificateID := strings.TrimSpace(*override.TLS.CertificateId)
 		result.TLS.CertificateId = &certificateID

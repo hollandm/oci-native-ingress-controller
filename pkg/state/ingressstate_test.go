@@ -280,7 +280,7 @@ func TestBuildStateIngressPartialOverridesPreserveListenerDefaults(t *testing.T)
 	}
 }
 
-func TestBuildStateMatchingPortDefaultsClearInheritedTLSAndMtls(t *testing.T) {
+func TestBuildStateMatchingPortDefaultsDisableInheritedTLSAndMtls(t *testing.T) {
 	RegisterTestingT(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -292,6 +292,50 @@ func TestBuildStateMatchingPortDefaultsClearInheritedTLSAndMtls(t *testing.T) {
 		util.GetServiceListResource("default", "cleared-listener-defaults", 8443))
 
 	parameters := listenerDefaultsForTest(8443)
+	disabled := false
+	parameters.Spec.ListenerPortDefaults[0].Protocol = util.ProtocolHTTP
+	parameters.Spec.ListenerPortDefaults[0].TLS.Enabled = &disabled
+
+	stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister, parameters, nil)
+	Expect(stateStore.BuildState(&ingressClassList.Items[0])).To(Succeed())
+	artifact, artifactType := stateStore.GetTLSConfigForListener(8443)
+	Expect(artifact).To(BeEmpty())
+	Expect(artifactType).To(Equal(ArtifactTypeCertificate),
+		"an explicit disabled sentinel must remain distinguishable from unspecified TLS")
+	Expect(stateStore.GetMtlsConfigForListener(8443)).To(Equal(MtlsConfig{}))
+}
+
+func TestBuildStateRejectsHTTP2WithTLSExplicitlyDisabled(t *testing.T) {
+	RegisterTestingT(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ingressClassList := util.GetIngressClassList()
+	ingress := makeIngress("http2-disabled-tls", nil, "http2-disabled-tls", 8443)
+	ingressClassLister, ingressLister, serviceLister := setUp(ctx, ingressClassList,
+		&networkingv1.IngressList{Items: []networkingv1.Ingress{ingress}},
+		util.GetServiceListResource("default", "http2-disabled-tls", 8443))
+
+	parameters := listenerDefaultsForTest(8443)
+	disabled := false
+	parameters.Spec.ListenerPortDefaults[0].TLS.Enabled = &disabled
+
+	stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister, parameters, nil)
+	Expect(stateStore.BuildState(&ingressClassList.Items[0])).To(MatchError(fmt.Sprintf(Http2RequiresTlsMessage, 8443)))
+}
+
+func TestBuildStateLegacyEmptyFieldsStillClearInheritedTLSAndMtls(t *testing.T) {
+	RegisterTestingT(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ingressClassList := util.GetIngressClassList()
+	ingress := makeIngress("legacy-cleared-listener-defaults", nil, "legacy-cleared-listener-defaults", 8443)
+	ingressClassLister, ingressLister, serviceLister := setUp(ctx, ingressClassList,
+		&networkingv1.IngressList{Items: []networkingv1.Ingress{ingress}},
+		util.GetServiceListResource("default", "legacy-cleared-listener-defaults", 8443))
+
+	parameters := listenerDefaultsForTest(8443)
 	emptyCertificateID := ""
 	disabled := false
 	parameters.Spec.ListenerPortDefaults[0].TLS.CertificateId = &emptyCertificateID
@@ -300,9 +344,167 @@ func TestBuildStateMatchingPortDefaultsClearInheritedTLSAndMtls(t *testing.T) {
 
 	stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister, parameters, nil)
 	Expect(stateStore.BuildState(&ingressClassList.Items[0])).To(Succeed())
-	artifact, _ := stateStore.GetTLSConfigForListener(8443)
+	artifact, artifactType := stateStore.GetTLSConfigForListener(8443)
 	Expect(artifact).To(BeEmpty())
+	Expect(artifactType).To(Equal(ArtifactTypeCertificate))
 	Expect(stateStore.GetMtlsConfigForListener(8443)).To(Equal(MtlsConfig{}))
+}
+
+func TestBuildStatePortDefaultReenablesGlobalTLS(t *testing.T) {
+	RegisterTestingT(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ingressClassList := util.GetIngressClassList()
+	ingress := makeIngress("re-enabled-listener-defaults", nil, "re-enabled-listener-defaults", 8443)
+	ingressClassLister, ingressLister, serviceLister := setUp(ctx, ingressClassList,
+		&networkingv1.IngressList{Items: []networkingv1.Ingress{ingress}},
+		util.GetServiceListResource("default", "re-enabled-listener-defaults", 8443))
+
+	parameters := listenerDefaultsForTest(8443)
+	disabled := false
+	enabled := true
+	parameters.Spec.ListenerDefaults.TLS.Enabled = &disabled
+	parameters.Spec.ListenerPortDefaults[0].TLS.Enabled = &enabled
+
+	stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister, parameters, nil)
+	Expect(stateStore.BuildState(&ingressClassList.Items[0])).To(Succeed())
+	artifact, artifactType := stateStore.GetTLSConfigForListener(8443)
+	Expect(artifact).To(Equal("class-certificate"))
+	Expect(artifactType).To(Equal(ArtifactTypeCertificate))
+	Expect(stateStore.GetMtlsConfigForListener(8443)).To(Equal(MtlsConfig{
+		TrustedCertificateAuthorityIds: []string{"class-client-ca"},
+		VerifyDepth:                    2,
+	}))
+}
+
+func TestBuildStateIngressTLSOverridesDisabledClassDefault(t *testing.T) {
+	tests := []struct {
+		name             string
+		configureIngress func(*networkingv1.Ingress)
+		wantArtifact     string
+		wantArtifactType string
+	}{
+		{
+			name: "certificate annotation",
+			configureIngress: func(ingress *networkingv1.Ingress) {
+				ingress.Annotations = map[string]string{
+					util.IngressListenerTlsCertificateAnnotation: "ingress-certificate",
+				}
+			},
+			wantArtifact:     "ingress-certificate",
+			wantArtifactType: ArtifactTypeCertificate,
+		},
+		{
+			name: "spec TLS secret",
+			configureIngress: func(ingress *networkingv1.Ingress) {
+				ingress.Spec.Rules[0].Host = "api.example.com"
+				ingress.Spec.TLS = []networkingv1.IngressTLS{{
+					Hosts:      []string{"api.example.com"},
+					SecretName: "ingress-secret",
+				}}
+			},
+			wantArtifact:     "ingress-secret",
+			wantArtifactType: ArtifactTypeSecret,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			ingressClassList := util.GetIngressClassList()
+			ingress := makeIngress("ingress-tls-reenable", nil, "ingress-tls-reenable", 8443)
+			test.configureIngress(&ingress)
+			ingressClassLister, ingressLister, serviceLister := setUp(ctx, ingressClassList,
+				&networkingv1.IngressList{Items: []networkingv1.Ingress{ingress}},
+				util.GetServiceListResource("default", "ingress-tls-reenable", 8443))
+
+			parameters := listenerDefaultsForTest(8443)
+			disabled := false
+			parameters.Spec.ListenerDefaults.TLS.Enabled = &disabled
+
+			stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister, parameters, nil)
+			g.Expect(stateStore.BuildState(&ingressClassList.Items[0])).To(Succeed())
+			artifact, artifactType := stateStore.GetTLSConfigForListener(8443)
+			g.Expect(artifact).To(Equal(test.wantArtifact))
+			g.Expect(artifactType).To(Equal(test.wantArtifactType))
+			g.Expect(stateStore.GetMtlsConfigForListener(8443)).To(Equal(MtlsConfig{
+				TrustedCertificateAuthorityIds: []string{"class-client-ca"},
+				VerifyDepth:                    2,
+			}), "explicit Ingress TLS should make inherited class mTLS effective")
+		})
+	}
+}
+
+func TestDisabledTLSDefaultSharedPortCompatibility(t *testing.T) {
+	disabled := false
+	listenerDefaults := v1beta1.ListenerConfig{TLS: &v1beta1.ListenerTLSConfig{Enabled: &disabled}}
+	type tlsValidationInput struct {
+		ingress       *networkingv1.Ingress
+		host          string
+		hostSecretMap map[string]string
+	}
+	disabledInput := tlsValidationInput{
+		ingress:       &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}},
+		hostSecretMap: map[string]string{},
+	}
+	certificateInput := tlsValidationInput{
+		ingress: &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+			util.IngressListenerTlsCertificateAnnotation: "ingress-certificate",
+		}}},
+		hostSecretMap: map[string]string{},
+	}
+	secretInput := tlsValidationInput{
+		ingress:       &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{}}},
+		host:          "api.example.com",
+		hostSecretMap: map[string]string{"api.example.com": "ingress-secret"},
+	}
+
+	tests := []struct {
+		name         string
+		first        tlsValidationInput
+		second       tlsValidationInput
+		wantConflict bool
+	}{
+		{name: "disabled then certificate", first: disabledInput, second: certificateInput, wantConflict: true},
+		{name: "certificate then disabled", first: certificateInput, second: disabledInput, wantConflict: true},
+		{name: "disabled then secret", first: disabledInput, second: secretInput, wantConflict: true},
+		{name: "secret then disabled", first: secretInput, second: disabledInput, wantConflict: true},
+		{name: "both disabled", first: disabledInput, second: disabledInput},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			g := NewWithT(t)
+			listenerTLSConfigMap := map[int32]TlsConfig{}
+			backendTLSConfigMap := map[string]TlsConfig{}
+			g.Expect(validateTlsConfigWithDefaults(test.first.ingress, listenerDefaults, util.ProtocolHTTP, 8443,
+				"first", test.first.host, listenerTLSConfigMap, backendTLSConfigMap, test.first.hostSecretMap)).To(Succeed())
+			err := validateTlsConfigWithDefaults(test.second.ingress, listenerDefaults, util.ProtocolHTTP, 8443,
+				"second", test.second.host, listenerTLSConfigMap, backendTLSConfigMap, test.second.hostSecretMap)
+			if test.wantConflict {
+				g.Expect(err).To(MatchError(ContainSubstring(fmt.Sprintf(PortConflictMessage, 8443))))
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+		})
+	}
+}
+
+func TestExplicitIngressMtlsStillRequiresTLSWhenClassDefaultDisablesIt(t *testing.T) {
+	RegisterTestingT(t)
+	disabled := false
+	listenerDefaults := v1beta1.ListenerConfig{TLS: &v1beta1.ListenerTLSConfig{Enabled: &disabled}}
+	ingress := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+		util.IngressListenerMtlsConfigAnnotation: `{"trustedCertificateAuthorityIds":["client-ca"]}`,
+	}}}
+	listenerTLSConfigMap := map[int32]TlsConfig{}
+	Expect(validateTlsConfigWithDefaults(ingress, listenerDefaults, util.ProtocolHTTP, 8443,
+		"backend", "", listenerTLSConfigMap, map[string]TlsConfig{}, map[string]string{})).To(Succeed())
+	Expect(validateMtlsConfigWithDefaults(ingress, listenerDefaults, 8443, listenerTLSConfigMap,
+		map[int32]MtlsConfig{})).To(MatchError(fmt.Sprintf(MtlsRequiresTlsMessage, 8443)))
 }
 
 func TestBuildStateSharedPortDefaultsAgreeOrConflictWithIngressOverrides(t *testing.T) {
@@ -467,6 +669,73 @@ func TestBuildStateClassTCPDefaultKeepsIngressTLSFieldsIgnored(t *testing.T) {
 	Expect(stateStore.IngressGroupState.BackendSetTLSConfigMap).To(BeEmpty())
 	backendSetName := util.GenerateBackendSetName("default", "tcp-listener-default", 8080)
 	Expect(stateStore.GetListenerDefaultBackendSet(8080)).To(Equal(backendSetName))
+}
+
+func TestBuildStateTCPListenerTLSCanBeDisabledAndReenabledByPort(t *testing.T) {
+	disabled := false
+	enabled := true
+	tests := []struct {
+		name         string
+		portEnabled  *bool
+		wantArtifact string
+	}{
+		{
+			name:         "global disable suppresses class and Ingress TLS",
+			portEnabled:  nil,
+			wantArtifact: "",
+		},
+		{
+			name:         "port enable restores inherited class certificate",
+			portEnabled:  &enabled,
+			wantArtifact: "class-certificate",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			ingressClassList := util.GetIngressClassList()
+			ingress := makeIngress("tcp-listener-enabled-default", map[string]string{
+				util.IngressListenerTlsCertificateAnnotation: "ingress-certificate",
+			}, "tcp-listener-enabled-default", 8080)
+			ingress.Spec.Rules[0].Host = "tcp.example.com"
+			ingress.Spec.TLS = []networkingv1.IngressTLS{{
+				Hosts:      []string{"tcp.example.com"},
+				SecretName: "ingress-secret",
+			}}
+			ingressClassLister, ingressLister, serviceLister := setUp(ctx, ingressClassList,
+				&networkingv1.IngressList{Items: []networkingv1.Ingress{ingress}},
+				util.GetServiceListResource("default", "tcp-listener-enabled-default", 8080))
+
+			classCertificateID := "class-certificate"
+			parameters := &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+				ListenerDefaults: &v1beta1.ListenerConfig{
+					Protocol: util.ProtocolTCP,
+					TLS: &v1beta1.ListenerTLSConfig{
+						Enabled:       &disabled,
+						CertificateId: &classCertificateID,
+					},
+				},
+				ListenerPortDefaults: []v1beta1.ListenerPortDefault{{
+					Port: 8080,
+					ListenerConfig: v1beta1.ListenerConfig{TLS: &v1beta1.ListenerTLSConfig{
+						Enabled: test.portEnabled,
+					}},
+				}},
+			}}
+
+			stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister, parameters, nil)
+			g.Expect(stateStore.BuildState(&ingressClassList.Items[0])).To(Succeed())
+			g.Expect(stateStore.GetListenerProtocol(8080)).To(Equal(util.ProtocolTCP))
+			artifact, artifactType := stateStore.GetTLSConfigForListener(8080)
+			g.Expect(artifact).To(Equal(test.wantArtifact))
+			g.Expect(artifactType).To(Equal(ArtifactTypeCertificate))
+			g.Expect(stateStore.IngressGroupState.BackendSetTLSConfigMap).To(BeEmpty())
+		})
+	}
 }
 
 func TestBuildStateRejectsDuplicateListenerPortDefaultsWithoutIngresses(t *testing.T) {

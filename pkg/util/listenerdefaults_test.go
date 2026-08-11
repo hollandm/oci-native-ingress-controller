@@ -144,6 +144,51 @@ func TestResolveListenerDefaultsReplacesAndClearsTrustedCALists(t *testing.T) {
 	}
 }
 
+func TestResolveListenerDefaultsTLSDisableAndReenable(t *testing.T) {
+	disabled := false
+	enabled := true
+	certificateID := "global-certificate"
+	parameters := &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+		ListenerDefaults: &v1beta1.ListenerConfig{TLS: &v1beta1.ListenerTLSConfig{
+			Enabled:       &disabled,
+			CertificateId: &certificateID,
+		}},
+		ListenerPortDefaults: []v1beta1.ListenerPortDefault{
+			{
+				Port: 443,
+				ListenerConfig: v1beta1.ListenerConfig{TLS: &v1beta1.ListenerTLSConfig{
+					Enabled: &enabled,
+				}},
+			},
+			{
+				Port:           8443,
+				ListenerConfig: v1beta1.ListenerConfig{TLS: &v1beta1.ListenerTLSConfig{}},
+			},
+		},
+	}}
+
+	resolved443 := ResolveListenerDefaults(parameters, 443)
+	if resolved443.TLS == nil || resolved443.TLS.Enabled == nil || !*resolved443.TLS.Enabled {
+		t.Fatalf("port override did not re-enable inherited TLS: %#v", resolved443.TLS)
+	}
+	if resolved443.TLS.CertificateId == nil || *resolved443.TLS.CertificateId != certificateID {
+		t.Fatalf("re-enabled TLS did not retain inherited certificate: %#v", resolved443.TLS)
+	}
+
+	resolved8443 := ResolveListenerDefaults(parameters, 8443)
+	if resolved8443.TLS == nil || resolved8443.TLS.Enabled == nil || *resolved8443.TLS.Enabled {
+		t.Fatalf("omitted port enabled value did not inherit the global disable: %#v", resolved8443.TLS)
+	}
+	if resolved8443.TLS.CertificateId == nil || *resolved8443.TLS.CertificateId != certificateID {
+		t.Fatalf("disabled TLS did not preserve dormant inherited fields: %#v", resolved8443.TLS)
+	}
+
+	resolved80 := ResolveListenerDefaults(parameters, 80)
+	if resolved80.TLS == nil || resolved80.TLS.Enabled == nil || *resolved80.TLS.Enabled {
+		t.Fatalf("global TLS disable was not retained: %#v", resolved80.TLS)
+	}
+}
+
 func equalStrings(left, right []string) bool {
 	if len(left) != len(right) {
 		return false
