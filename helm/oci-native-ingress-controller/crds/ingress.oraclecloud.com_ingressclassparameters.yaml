@@ -72,6 +72,8 @@ spec:
                     type: string
                   tls:
                     description: ListenerTLSConfig defines TLS defaults for a listener.
+                      Pointer fields preserve the distinction between inherited values
+                      and explicit overrides.
                     properties:
                       certificateId:
                         type: string
@@ -93,6 +95,12 @@ spec:
                             minimum: 1
                             type: integer
                         type: object
+                      enabled:
+                        description: Enabled controls whether listener TLS configuration
+                          may be active. An omitted or null value does not override
+                          inherited behavior, false disables inherited TLS, and true
+                          allows or re-enables TLS when certificate material is configured.
+                        type: boolean
                     type: object
                 type: object
               listenerPortDefaults:
@@ -117,6 +125,8 @@ spec:
                       type: string
                     tls:
                       description: ListenerTLSConfig defines TLS defaults for a listener.
+                        Pointer fields preserve the distinction between inherited values
+                        and explicit overrides.
                       properties:
                         certificateId:
                           type: string
@@ -138,6 +148,13 @@ spec:
                               minimum: 1
                               type: integer
                           type: object
+                        enabled:
+                          description: Enabled controls whether listener TLS configuration
+                            may be active. An omitted or null value does not override
+                            inherited behavior, false disables inherited TLS, and
+                            true allows or re-enables TLS when certificate material
+                            is configured.
+                          type: boolean
                       type: object
                   required:
                   - port

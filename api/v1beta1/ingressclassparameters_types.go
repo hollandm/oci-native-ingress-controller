@@ -26,9 +26,15 @@ type ListenerClientAuthenticationConfig struct {
 	VerifyDepth *int32 `json:"verifyDepth,omitempty"`
 }
 
-// ListenerTLSConfig defines TLS defaults for a listener. CertificateId is a
-// pointer so that an explicitly empty value can clear an inherited default.
+// ListenerTLSConfig defines TLS defaults for a listener. Pointer fields
+// preserve the distinction between inherited values and explicit overrides.
 type ListenerTLSConfig struct {
+	// Enabled controls whether listener TLS configuration may be active. An
+	// omitted or null value does not override inherited behavior, false disables
+	// inherited TLS, and true allows or re-enables TLS when certificate material
+	// is configured.
+	Enabled *bool `json:"enabled,omitempty"`
+
 	CertificateId *string `json:"certificateId,omitempty"`
 
 	ClientAuthentication *ListenerClientAuthenticationConfig `json:"clientAuthentication,omitempty"`
