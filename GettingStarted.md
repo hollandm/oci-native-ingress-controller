@@ -646,6 +646,7 @@ spec:
   listenerDefaults:
     protocol: HTTP
     tls:
+      enabled: true
       certificateId: ocid1.certificate.oc1..example
       clientAuthentication:
         enabled: true
@@ -660,8 +661,7 @@ spec:
           verifyDepth: 2
     - port: 8443
       tls:
-        clientAuthentication:
-          enabled: false
+        enabled: false
 ```
 
 Configuration is resolved field by field in this order, from highest to lowest
@@ -674,10 +674,20 @@ precedence:
 
 Existing Ingress manifests therefore continue to behave as before. List values,
 including `trustedCertificateAuthorityIds`, replace inherited values instead of
-being appended. Set `clientAuthentication.enabled` to `false` in a port default
-or Ingress mTLS annotation to disable an inherited mTLS default. All Ingresses
-that share a listener port must still resolve to compatible protocol and TLS
-configuration.
+being appended. Omitted fields inherit, and `null` is not a disable marker. Set
+`tls.enabled` to `false` in `listenerDefaults` or a port default to disable
+inherited listener TLS, or to `true` in a port default to allow or re-enable
+available TLS configuration after a class-wide disable. `true` does not provide
+a certificate or Secret on its own. Set
+`clientAuthentication.enabled` to `false` in a port default or Ingress mTLS
+annotation to disable only inherited mTLS. Existing Ingress annotations and
+`spec.tls` remain the highest-precedence configuration for non-TCP listeners
+and can therefore enable TLS even when a class default disables it. TCP
+listeners retain their existing behavior of ignoring Ingress TLS configuration.
+An HTTP2 listener must still resolve to TLS; an explicit class-level disable is
+rejected unless higher-precedence Ingress TLS configuration supplies it. All
+Ingresses that share a listener port must still resolve to compatible protocol
+and TLS configuration.
 
 #### TCP Listener Support
 Users can use the annotation `oci-native-ingress.oraclecloud.com/protocol: TCP` to configure the OCI LB Listeners created by NIC to be pass-through TCP listeners.
