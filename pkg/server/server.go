@@ -34,6 +34,7 @@ import (
 	"github.com/oracle/oci-native-ingress-controller/pkg/controllers/backend"
 	"github.com/oracle/oci-native-ingress-controller/pkg/controllers/ingress"
 	"github.com/oracle/oci-native-ingress-controller/pkg/controllers/ingressclass"
+	"github.com/oracle/oci-native-ingress-controller/pkg/controllers/ingressclassparameters"
 	"github.com/oracle/oci-native-ingress-controller/pkg/controllers/routingpolicy"
 	"github.com/oracle/oci-native-ingress-controller/pkg/metric"
 	"github.com/oracle/oci-native-ingress-controller/pkg/types"
@@ -66,6 +67,17 @@ func SetUpControllers(opts types.IngressOpts, ingressClassInformer networkinginf
 	ingressInformer networkinginformers.IngressInformer, k8client kubernetes.Interface, serviceInformer v1.ServiceInformer, secretInformer v1.SecretInformer,
 	endpointInformer v1.EndpointsInformer, podInformer v1.PodInformer, nodeInformer v1.NodeInformer, serviceAccountInformer v1.ServiceAccountInformer,
 	c ctrcache.Cache, reg *prometheus.Registry, eventRecorder events.EventRecorder) func(ctx context.Context) {
+	return SetUpControllersWithClassParameters(opts, ingressClassInformer, ingressInformer, k8client, serviceInformer,
+		secretInformer, endpointInformer, podInformer, nodeInformer, serviceAccountInformer, c, reg, eventRecorder, nil)
+}
+
+// SetUpControllersWithClassParameters wires IngressClassParameters events into
+// the existing controllers. SetUpControllers retains its original signature
+// for source compatibility.
+func SetUpControllersWithClassParameters(opts types.IngressOpts, ingressClassInformer networkinginformers.IngressClassInformer,
+	ingressInformer networkinginformers.IngressInformer, k8client kubernetes.Interface, serviceInformer v1.ServiceInformer, secretInformer v1.SecretInformer,
+	endpointInformer v1.EndpointsInformer, podInformer v1.PodInformer, nodeInformer v1.NodeInformer, serviceAccountInformer v1.ServiceAccountInformer,
+	c ctrcache.Cache, reg *prometheus.Registry, eventRecorder events.EventRecorder, classParamInformer ctrcache.Informer) func(ctx context.Context) {
 	return func(ctx context.Context) {
 		klog.Info("Controller loop...")
 
@@ -117,6 +129,20 @@ func SetUpControllers(opts types.IngressOpts, ingressClassInformer networkinginf
 			c,
 			eventRecorder,
 		)
+
+		if classParamInformer != nil {
+			parameterEventHandler := ingressclassparameters.NewEventHandler(
+				opts.ControllerClass,
+				ingressClassInformer.Lister(),
+				ingressInformer.Lister(),
+				ingressController.EnqueueIngressClassParametersChange,
+				ingressClassController.EnqueueIngressClassParametersChange,
+				routingPolicyController.EnqueueIngressClassParametersChange,
+			)
+			if _, err := classParamInformer.AddEventHandler(parameterEventHandler); err != nil {
+				klog.Fatalf("failed to register IngressClassParameters event handler: %v", err)
+			}
+		}
 
 		go ingressClassController.Run(3, ctx.Done())
 		go ingressController.Run(3, ctx.Done())
