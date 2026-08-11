@@ -86,17 +86,17 @@ func TestValidateMtlsConfig(t *testing.T) {
 	listenerTLSConfigMap := map[int32]TlsConfig{443: {Type: ArtifactTypeCertificate, Artifact: "server-certificate"}}
 	listenerMtlsConfigMap := map[int32]MtlsConfig{}
 	ingress := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
-		util.IngressListenerMtlsCaOcidAnnotation: "client-ca-one, client-ca-two",
+		util.IngressListenerMtlsConfigAnnotation: `{"trustedCertificateAuthorityIds":["client-ca-one","client-ca-two"]}`,
 	}}}
 
 	Expect(validateMtlsConfig(ingress, 443, listenerTLSConfigMap, listenerMtlsConfigMap)).To(Succeed())
 	Expect(listenerMtlsConfigMap[443].TrustedCertificateAuthorityIds).To(Equal([]string{"client-ca-one", "client-ca-two"}))
 	Expect(listenerMtlsConfigMap[443].VerifyDepth).To(Equal(util.DefaultListenerMtlsVerifyDepth))
 
-	ingress.Annotations[util.IngressListenerMtlsCaOcidAnnotation] = "client-ca-two, client-ca-one"
+	ingress.Annotations[util.IngressListenerMtlsConfigAnnotation] = `{"trustedCertificateAuthorityIds":["client-ca-two","client-ca-one"]}`
 	Expect(validateMtlsConfig(ingress, 443, listenerTLSConfigMap, listenerMtlsConfigMap)).To(Succeed())
 
-	ingress.Annotations[util.IngressListenerMtlsVerifyDepthAnnotation] = "2"
+	ingress.Annotations[util.IngressListenerMtlsConfigAnnotation] = `{"trustedCertificateAuthorityIds":["client-ca-one","client-ca-two"],"verifyDepth":2}`
 	err := validateMtlsConfig(ingress, 443, listenerTLSConfigMap, listenerMtlsConfigMap)
 	Expect(err).To(MatchError(fmt.Sprintf(MtlsConflictMessage, 443)))
 
@@ -104,19 +104,18 @@ func TestValidateMtlsConfig(t *testing.T) {
 	Expect(validateMtlsConfig(ingress, 443, listenerTLSConfigMap, customDepthConfigMap)).To(Succeed())
 	Expect(customDepthConfigMap[443].VerifyDepth).To(Equal(2))
 
-	ingress.Annotations[util.IngressListenerMtlsCaOcidAnnotation] = "different-client-ca"
+	ingress.Annotations[util.IngressListenerMtlsConfigAnnotation] = `{"trustedCertificateAuthorityIds":["different-client-ca"],"verifyDepth":2}`
 	err = validateMtlsConfig(ingress, 443, listenerTLSConfigMap, customDepthConfigMap)
 	Expect(err).To(MatchError(fmt.Sprintf(MtlsConflictMessage, 443)))
 
-	ingress.Annotations[util.IngressListenerMtlsVerifyDepthAnnotation] = "invalid"
+	ingress.Annotations[util.IngressListenerMtlsConfigAnnotation] = `not-json`
 	err = validateMtlsConfig(ingress, 443, listenerTLSConfigMap, map[int32]MtlsConfig{})
-	Expect(err).To(MatchError(ContainSubstring("invalid mTLS verify depth")))
+	Expect(err).To(MatchError(ContainSubstring("invalid mTLS configuration")))
 
-	delete(ingress.Annotations, util.IngressListenerMtlsCaOcidAnnotation)
-	ingress.Annotations[util.IngressListenerMtlsVerifyDepthAnnotation] = "2"
-	Expect(validateMtlsConfig(ingress, 443, listenerTLSConfigMap, map[int32]MtlsConfig{})).To(MatchError(fmt.Sprintf(MtlsVerifyDepthRequiresCaMessage, 443)))
+	ingress.Annotations[util.IngressListenerMtlsConfigAnnotation] = `{}`
+	Expect(validateMtlsConfig(ingress, 443, listenerTLSConfigMap, map[int32]MtlsConfig{})).To(MatchError(ContainSubstring("at least one value in trustedCertificateAuthorityIds")))
 
-	ingress.Annotations[util.IngressListenerMtlsCaOcidAnnotation] = "client-ca"
+	ingress.Annotations[util.IngressListenerMtlsConfigAnnotation] = `{"trustedCertificateAuthorityIds":["client-ca"]}`
 	Expect(validateMtlsConfig(ingress, 8443, listenerTLSConfigMap, map[int32]MtlsConfig{})).To(MatchError(fmt.Sprintf(MtlsRequiresTlsMessage, 8443)))
 }
 

@@ -322,39 +322,49 @@ func TestGetListenerTlsCertificateOcid(t *testing.T) {
 	Expect(result).To(BeNil())
 }
 
-func TestGetListenerMtlsCaOcids(t *testing.T) {
+func TestGetListenerMtlsConfig(t *testing.T) {
 	RegisterTestingT(t)
 	caOcid := "ocid1.certificateauthority.oc1..example"
 	caBundleOcid := "ocid1.cabundle.oc1..example"
-	i := networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
-		IngressListenerMtlsCaOcidAnnotation: " " + caBundleOcid + "," + caOcid + ", ," + caBundleOcid + " ",
-	}}}
-	Expect(GetListenerMtlsCaOcids(&i)).Should(Equal([]string{caBundleOcid, caOcid}))
-
-	i.Annotations = nil
-	Expect(GetListenerMtlsCaOcids(&i)).To(BeNil())
-}
-
-func TestGetListenerMtlsVerifyDepth(t *testing.T) {
-	RegisterTestingT(t)
 	ingress := networkingv1.Ingress{}
 
-	verifyDepth, err := GetListenerMtlsVerifyDepth(&ingress)
+	config, err := GetListenerMtlsConfig(nil)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(verifyDepth).To(Equal(DefaultListenerMtlsVerifyDepth))
+	Expect(config).To(BeNil())
 
-	ingress.Annotations = map[string]string{IngressListenerMtlsVerifyDepthAnnotation: " 2 "}
-	verifyDepth, err = GetListenerMtlsVerifyDepth(&ingress)
+	config, err = GetListenerMtlsConfig(&ingress)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(verifyDepth).To(Equal(2))
+	Expect(config).To(BeNil())
 
-	ingress.Annotations[IngressListenerMtlsVerifyDepthAnnotation] = "0"
-	_, err = GetListenerMtlsVerifyDepth(&ingress)
-	Expect(err).To(HaveOccurred())
+	ingress.Annotations = map[string]string{IngressListenerMtlsConfigAnnotation: `{
+		"trustedCertificateAuthorityIds": [" ` + caBundleOcid + ` ", "` + caOcid + `", "", "` + caBundleOcid + `"],
+		"verifyDepth": 2
+	}`}
+	config, err = GetListenerMtlsConfig(&ingress)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(config.TrustedCertificateAuthorityIds).To(Equal([]string{caBundleOcid, caOcid}))
+	Expect(config.VerifyDepth).To(Equal(2))
 
-	ingress.Annotations[IngressListenerMtlsVerifyDepthAnnotation] = "invalid"
-	_, err = GetListenerMtlsVerifyDepth(&ingress)
-	Expect(err).To(HaveOccurred())
+	ingress.Annotations[IngressListenerMtlsConfigAnnotation] = `{"trustedCertificateAuthorityIds":["client-ca"]}`
+	config, err = GetListenerMtlsConfig(&ingress)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(config.VerifyDepth).To(Equal(DefaultListenerMtlsVerifyDepth))
+
+	invalidValues := []string{
+		``,
+		`not-json`,
+		`{}`,
+		`{"trustedCertificateAuthorityIds":[]}`,
+		`{"trustedCertificateAuthorityIds":["client-ca"],"verifyDepth":0}`,
+		`{"trustedCertificateAuthorityIds":["client-ca"],"verifyDepth":"2"}`,
+		`{"trustedCertificateAuthorityIds":["client-ca"],"unknownField":true}`,
+		`{"trustedCertificateAuthorityIds":["client-ca"]} {}`,
+	}
+	for _, value := range invalidValues {
+		ingress.Annotations[IngressListenerMtlsConfigAnnotation] = value
+		_, err = GetListenerMtlsConfig(&ingress)
+		Expect(err).To(HaveOccurred(), value)
+	}
 }
 
 func TestGetBackendTlsEnabled(t *testing.T) {

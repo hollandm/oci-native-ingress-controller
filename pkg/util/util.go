@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -63,12 +64,10 @@ const (
 
 	IngressListenerTlsCertificateAnnotation = "oci-native-ingress.oraclecloud.com/certificate-ocid"
 	IngressBackendTlsEnabledAnnotation      = "oci-native-ingress.oraclecloud.com/backend-tls-enabled"
-	// IngressListenerMtlsCaOcidAnnotation configures client certificate validation on
-	// the TLS listener. The value is a comma-separated list of OCI Certificates
-	// service CA or CA bundle OCIDs.
-	IngressListenerMtlsCaOcidAnnotation      = "oci-native-ingress.oraclecloud.com/client-ca-ocids"
-	IngressListenerMtlsVerifyDepthAnnotation = "oci-native-ingress.oraclecloud.com/client-ca-verify-depth"
-	DefaultListenerMtlsVerifyDepth           = 3
+	// IngressListenerMtlsConfigAnnotation configures client certificate validation
+	// on the TLS listener using a JSON ListenerMtlsConfig value.
+	IngressListenerMtlsConfigAnnotation = "oci-native-ingress.oraclecloud.com/mtls-config"
+	DefaultListenerMtlsVerifyDepth      = 3
 
 	// IngressProtocolAnntoation - HTTP only for now
 	// HTTP, HTTP2, TCP - accepted.
@@ -317,37 +316,67 @@ func GetListenerTlsCertificateOcid(i *networkingv1.Ingress) *string {
 	return &value
 }
 
-func GetListenerMtlsCaOcids(i *networkingv1.Ingress) []string {
-	value, ok := i.Annotations[IngressListenerMtlsCaOcidAnnotation]
+// ListenerMtlsConfig is the normalized listener mTLS annotation value.
+type ListenerMtlsConfig struct {
+	TrustedCertificateAuthorityIds []string `json:"trustedCertificateAuthorityIds"`
+	VerifyDepth                    int      `json:"verifyDepth"`
+}
+
+type listenerMtlsConfigJSON struct {
+	TrustedCertificateAuthorityIds []string `json:"trustedCertificateAuthorityIds"`
+	VerifyDepth                    *int     `json:"verifyDepth,omitempty"`
+}
+
+// GetListenerMtlsConfig parses and normalizes listener mTLS configuration.
+// A missing annotation disables mTLS; a present annotation must contain at
+// least one trusted CA and may omit verifyDepth to use the default.
+func GetListenerMtlsConfig(i *networkingv1.Ingress) (*ListenerMtlsConfig, error) {
+	if i == nil || i.Annotations == nil {
+		return nil, nil
+	}
+	raw, ok := i.Annotations[IngressListenerMtlsConfigAnnotation]
 	if !ok {
-		return nil
+		return nil, nil
+	}
+	if strings.TrimSpace(raw) == "" {
+		return nil, fmt.Errorf("%s must not be empty", IngressListenerMtlsConfigAnnotation)
+	}
+
+	var parsed listenerMtlsConfigJSON
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&parsed); err != nil {
+		return nil, fmt.Errorf("invalid JSON in %s: %w", IngressListenerMtlsConfigAnnotation, err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			err = fmt.Errorf("multiple JSON values")
+		}
+		return nil, fmt.Errorf("invalid JSON in %s: %w", IngressListenerMtlsConfigAnnotation, err)
 	}
 
 	ocids := sets.NewString()
-	for _, ocid := range strings.Split(value, ",") {
+	for _, ocid := range parsed.TrustedCertificateAuthorityIds {
 		if trimmed := strings.TrimSpace(ocid); trimmed != "" {
 			ocids.Insert(trimmed)
 		}
 	}
 	if ocids.Len() == 0 {
-		return nil
-	}
-	return ocids.List()
-}
-
-// GetListenerMtlsVerifyDepth returns the configured positive verification depth,
-// or the default when the annotation is absent.
-func GetListenerMtlsVerifyDepth(i *networkingv1.Ingress) (int, error) {
-	value, ok := i.Annotations[IngressListenerMtlsVerifyDepthAnnotation]
-	if !ok {
-		return DefaultListenerMtlsVerifyDepth, nil
+		return nil, fmt.Errorf("%s must include at least one value in trustedCertificateAuthorityIds", IngressListenerMtlsConfigAnnotation)
 	}
 
-	verifyDepth, err := strconv.Atoi(strings.TrimSpace(value))
-	if err != nil || verifyDepth < 1 {
-		return 0, fmt.Errorf("client CA verify depth must be a positive integer, got %q", value)
+	verifyDepth := DefaultListenerMtlsVerifyDepth
+	if parsed.VerifyDepth != nil {
+		if *parsed.VerifyDepth < 1 {
+			return nil, fmt.Errorf("verifyDepth in %s must be a positive integer, got %d", IngressListenerMtlsConfigAnnotation, *parsed.VerifyDepth)
+		}
+		verifyDepth = *parsed.VerifyDepth
 	}
-	return verifyDepth, nil
+
+	return &ListenerMtlsConfig{
+		TrustedCertificateAuthorityIds: ocids.List(),
+		VerifyDepth:                    verifyDepth,
+	}, nil
 }
 
 func GetBackendTlsEnabled(i *networkingv1.Ingress) bool {

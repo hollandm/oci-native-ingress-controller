@@ -536,27 +536,34 @@ spec:
 ```
 
 ##### Mutual TLS (mTLS)
-To require client certificates at an HTTPS listener, add the `client-ca-ocids`
-annotation to the Ingress. Its value is a comma-separated list of OCI
-Certificate Authority or CA Bundle OCIDs trusted to sign client certificates.
-Duplicate OCIDs are ignored, and their order does not matter.
+To require client certificates at an HTTPS listener, add the `mtls-config`
+annotation to the Ingress. Its JSON value contains a
+`trustedCertificateAuthorityIds` array of OCI Certificate Authority or CA
+Bundle OCIDs trusted to sign client certificates. Duplicate OCIDs are ignored,
+and their order does not matter. The array must contain at least one nonempty
+OCID, and unknown JSON fields are rejected.
 The Ingress must also configure TLS through `spec.tls` or `certificate-ocid`.
-The optional `client-ca-verify-depth` annotation sets the maximum peer
-certificate chain verification depth and must be a positive integer. It defaults
-to three when omitted. Configure it to match the client certificate chain; for
-example, use one for a client certificate signed directly by a root CA, or two
-when the chain includes one intermediate CA.
+The optional `verifyDepth` JSON field sets the maximum peer certificate chain
+verification depth and must be a positive integer. It defaults to three when
+omitted. Configure it to match the client certificate chain; for example, use
+one for a client certificate signed directly by a root CA, or two when the chain
+includes one intermediate CA.
 
 All Ingresses sharing a listener port must specify the same client CA list and
 verify depth, because client-certificate validation is configured on the
-listener, not per hostname or path. Remove both mTLS annotations to disable
-mTLS.
+listener, not per hostname or path. Remove the annotation to disable mTLS.
 
-```
+```yaml
 metadata:
   annotations:
-    oci-native-ingress.oraclecloud.com/client-ca-ocids: "ocid1.certificateauthority.oc1..example,ocid1.cabundle.oc1..example"
-    oci-native-ingress.oraclecloud.com/client-ca-verify-depth: "2"
+    oci-native-ingress.oraclecloud.com/mtls-config: |
+      {
+        "trustedCertificateAuthorityIds": [
+          "ocid1.certificateauthority.oc1..example",
+          "ocid1.cabundle.oc1..example"
+        ],
+        "verifyDepth": 2
+      }
 ```
 
 #### Custom Health Checker

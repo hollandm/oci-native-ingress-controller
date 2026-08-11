@@ -32,7 +32,6 @@ const (
 	PortConflictMessage              = "validation failure: service port %d configured with multiple certificates or secrets"
 	MtlsConflictMessage              = "validation failure: listener port %d configured with multiple mTLS configurations"
 	MtlsRequiresTlsMessage           = "validation failure: listener port %d enables mTLS without TLS"
-	MtlsVerifyDepthRequiresCaMessage = "validation failure: listener port %d configures mTLS verify depth without client CAs"
 	HealthCheckerConflictMessage     = "validation failure: conflict with health checker configured for backend set %s"
 	PolicyConflictMessage            = "validation failure: conflict with policy configured for backend set %s"
 	ProtocolConflictMessage          = "validation failure: conflict with protocol configured for listener %d"
@@ -497,23 +496,17 @@ func validatePortInUse(listenerTLSConfig TlsConfig, secretName string, certifica
 }
 
 func validateMtlsConfig(ingress *networkingv1.Ingress, listenerPort int32, listenerTLSConfigMap map[int32]TlsConfig, listenerMtlsConfigMap map[int32]MtlsConfig) error {
-	trustedCertificateAuthorityIds := util.GetListenerMtlsCaOcids(ingress)
-	_, verifyDepthConfigured := ingress.Annotations[util.IngressListenerMtlsVerifyDepthAnnotation]
-	if len(trustedCertificateAuthorityIds) == 0 && verifyDepthConfigured {
-		return fmt.Errorf(MtlsVerifyDepthRequiresCaMessage, listenerPort)
+	parsed, err := util.GetListenerMtlsConfig(ingress)
+	if err != nil {
+		return fmt.Errorf("validation failure: listener port %d has invalid mTLS configuration: %w", listenerPort, err)
 	}
 
-	verifyDepth := 0
-	if len(trustedCertificateAuthorityIds) > 0 {
-		var err error
-		verifyDepth, err = util.GetListenerMtlsVerifyDepth(ingress)
-		if err != nil {
-			return fmt.Errorf("validation failure: listener port %d has invalid mTLS verify depth: %w", listenerPort, err)
+	incoming := MtlsConfig{}
+	if parsed != nil {
+		incoming = MtlsConfig{
+			TrustedCertificateAuthorityIds: parsed.TrustedCertificateAuthorityIds,
+			VerifyDepth:                    parsed.VerifyDepth,
 		}
-	}
-	incoming := MtlsConfig{
-		TrustedCertificateAuthorityIds: trustedCertificateAuthorityIds,
-		VerifyDepth:                    verifyDepth,
 	}
 	if len(incoming.TrustedCertificateAuthorityIds) > 0 {
 		if tlsConfig, ok := listenerTLSConfigMap[listenerPort]; !ok || tlsConfig.Artifact == "" {
