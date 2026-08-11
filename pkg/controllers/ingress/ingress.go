@@ -102,6 +102,12 @@ func NewController(controllerClass string, defaultCompartmentId string,
 		},
 	)
 
+	ingressClassInformer.Informer().AddEventHandler(
+		cache.ResourceEventHandlerFuncs{
+			UpdateFunc: c.ingressClassDefaultsUpdate,
+		},
+	)
+
 	secretInformer.Informer().AddEventHandler(
 		cache.ResourceEventHandlerDetailedFuncs{
 			AddFunc:    c.secretAdd,

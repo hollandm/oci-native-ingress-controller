@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"time"
 
@@ -100,7 +101,36 @@ func NewControllerWithCache(
 		queue:         workqueue.NewRateLimitingQueue(workqueue.NewItemExponentialFailureRateLimiter(10*time.Second, 5*time.Minute)),
 	}
 
+	ingressClassInformer.Informer().AddEventHandler(
+		cache.ResourceEventHandlerFuncs{
+			UpdateFunc: c.ingressClassDefaultsUpdate,
+		},
+	)
+
 	return c
+}
+
+func (c *Controller) ingressClassDefaultsUpdate(oldObj, newObj interface{}) {
+	oldIngressClass, oldOK := oldObj.(*networkingv1.IngressClass)
+	newIngressClass, newOK := newObj.(*networkingv1.IngressClass)
+	if !oldOK || !newOK {
+		utilruntime.HandleError(fmt.Errorf("expected IngressClass update event, got %T and %T", oldObj, newObj))
+		return
+	}
+
+	parametersChanged := !reflect.DeepEqual(oldIngressClass.Spec.Parameters, newIngressClass.Spec.Parameters)
+	defaultMembershipChanged := ingressClassIsDefault(oldIngressClass) != ingressClassIsDefault(newIngressClass)
+	if !parametersChanged && !defaultMembershipChanged {
+		return
+	}
+	if oldIngressClass.Spec.Controller != c.controllerClass && newIngressClass.Spec.Controller != c.controllerClass {
+		return
+	}
+	c.EnqueueIngressClassParametersChange(newIngressClass)
+}
+
+func ingressClassIsDefault(ingressClass *networkingv1.IngressClass) bool {
+	return ingressClass != nil && ingressClass.Annotations[util.IngressClassIsDefault] == "true"
 }
 
 func (c *Controller) processNextItem() bool {
