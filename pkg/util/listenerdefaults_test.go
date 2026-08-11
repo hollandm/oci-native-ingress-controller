@@ -91,6 +91,71 @@ func TestResolveListenerDefaultsOverlaysMatchingPortFieldByField(t *testing.T) {
 	}
 }
 
+func TestResolveListenerDefaultsReplacesAndClearsTrustedCALists(t *testing.T) {
+	disabled := false
+	parameters := &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+		ListenerDefaults: &v1beta1.ListenerConfig{TLS: &v1beta1.ListenerTLSConfig{
+			ClientAuthentication: &v1beta1.ListenerClientAuthenticationConfig{
+				TrustedCertificateAuthorityIds: []string{"global-ca-one", "global-ca-two"},
+			},
+		}},
+		ListenerPortDefaults: []v1beta1.ListenerPortDefault{
+			{
+				Port: 443,
+				ListenerConfig: v1beta1.ListenerConfig{TLS: &v1beta1.ListenerTLSConfig{
+					ClientAuthentication: &v1beta1.ListenerClientAuthenticationConfig{
+						TrustedCertificateAuthorityIds: []string{" port-ca ", "port-ca"},
+					},
+				}},
+			},
+			{
+				Port: 8443,
+				ListenerConfig: v1beta1.ListenerConfig{TLS: &v1beta1.ListenerTLSConfig{
+					ClientAuthentication: &v1beta1.ListenerClientAuthenticationConfig{
+						Enabled:                        &disabled,
+						TrustedCertificateAuthorityIds: []string{},
+					},
+				}},
+			},
+		},
+	}}
+
+	tests := []struct {
+		name        string
+		port        int32
+		wantCAIDs   []string
+		wantEnabled *bool
+	}{
+		{name: "port list replaces global list", port: 443, wantCAIDs: []string{"port-ca"}},
+		{name: "empty port list clears global list", port: 8443, wantCAIDs: nil, wantEnabled: &disabled},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			resolved := ResolveListenerDefaults(parameters, test.port)
+			clientAuthentication := resolved.TLS.ClientAuthentication
+			if got := clientAuthentication.TrustedCertificateAuthorityIds; !equalStrings(got, test.wantCAIDs) {
+				t.Fatalf("trusted CA IDs = %#v, want %#v", got, test.wantCAIDs)
+			}
+			if test.wantEnabled != nil && (clientAuthentication.Enabled == nil ||
+				*clientAuthentication.Enabled != *test.wantEnabled) {
+				t.Fatalf("enabled = %#v, want %t", clientAuthentication.Enabled, *test.wantEnabled)
+			}
+		})
+	}
+}
+
+func equalStrings(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
+}
+
 func TestDetermineListenerProtocolUsesIngressThenClassThenControllerDefault(t *testing.T) {
 	config := v1beta1.ListenerConfig{Protocol: "tcp"}
 	if got := DetermineListenerProtocol(nil, config); got != ProtocolTCP {

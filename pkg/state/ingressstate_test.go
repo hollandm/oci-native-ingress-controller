@@ -220,6 +220,191 @@ func TestBuildStateIngressTLSAndMtlsOverrideClassDefaults(t *testing.T) {
 	Expect(backendArtifactType).To(Equal(ArtifactTypeSecret))
 }
 
+func TestBuildStateIngressPartialOverridesPreserveListenerDefaults(t *testing.T) {
+	tests := []struct {
+		name         string
+		annotations  map[string]string
+		wantProtocol string
+		wantArtifact string
+		wantMtls     MtlsConfig
+	}{
+		{
+			name: "protocol only",
+			annotations: map[string]string{
+				util.IngressProtocolAnnotation: util.ProtocolHTTP,
+			},
+			wantProtocol: util.ProtocolHTTP,
+			wantArtifact: "class-certificate",
+			wantMtls:     MtlsConfig{TrustedCertificateAuthorityIds: []string{"class-client-ca"}, VerifyDepth: 2},
+		},
+		{
+			name: "certificate only",
+			annotations: map[string]string{
+				util.IngressListenerTlsCertificateAnnotation: "ingress-certificate",
+			},
+			wantProtocol: util.ProtocolHTTP2,
+			wantArtifact: "ingress-certificate",
+			wantMtls:     MtlsConfig{TrustedCertificateAuthorityIds: []string{"class-client-ca"}, VerifyDepth: 2},
+		},
+		{
+			name: "mTLS only",
+			annotations: map[string]string{
+				util.IngressListenerMtlsConfigAnnotation: `{"trustedCertificateAuthorityIds":["ingress-client-ca"],"verifyDepth":1}`,
+			},
+			wantProtocol: util.ProtocolHTTP2,
+			wantArtifact: "class-certificate",
+			wantMtls:     MtlsConfig{TrustedCertificateAuthorityIds: []string{"ingress-client-ca"}, VerifyDepth: 1},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			ingressClassList := util.GetIngressClassList()
+			ingress := makeIngress("partial-listener-override", test.annotations, "partial-listener-override", 8443)
+			ingressClassLister, ingressLister, serviceLister := setUp(ctx, ingressClassList,
+				&networkingv1.IngressList{Items: []networkingv1.Ingress{ingress}},
+				util.GetServiceListResource("default", "partial-listener-override", 8443))
+
+			stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister,
+				listenerDefaultsForTest(8443), nil)
+			g.Expect(stateStore.BuildState(&ingressClassList.Items[0])).To(Succeed())
+			g.Expect(stateStore.GetListenerProtocol(8443)).To(Equal(test.wantProtocol))
+			artifact, _ := stateStore.GetTLSConfigForListener(8443)
+			g.Expect(artifact).To(Equal(test.wantArtifact))
+			g.Expect(stateStore.GetMtlsConfigForListener(8443)).To(Equal(test.wantMtls))
+		})
+	}
+}
+
+func TestBuildStateMatchingPortDefaultsClearInheritedTLSAndMtls(t *testing.T) {
+	RegisterTestingT(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	ingressClassList := util.GetIngressClassList()
+	ingress := makeIngress("cleared-listener-defaults", nil, "cleared-listener-defaults", 8443)
+	ingressClassLister, ingressLister, serviceLister := setUp(ctx, ingressClassList,
+		&networkingv1.IngressList{Items: []networkingv1.Ingress{ingress}},
+		util.GetServiceListResource("default", "cleared-listener-defaults", 8443))
+
+	parameters := listenerDefaultsForTest(8443)
+	emptyCertificateID := ""
+	disabled := false
+	parameters.Spec.ListenerPortDefaults[0].TLS.CertificateId = &emptyCertificateID
+	parameters.Spec.ListenerPortDefaults[0].TLS.ClientAuthentication.Enabled = &disabled
+	parameters.Spec.ListenerPortDefaults[0].TLS.ClientAuthentication.TrustedCertificateAuthorityIds = []string{}
+
+	stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister, parameters, nil)
+	Expect(stateStore.BuildState(&ingressClassList.Items[0])).To(Succeed())
+	artifact, _ := stateStore.GetTLSConfigForListener(8443)
+	Expect(artifact).To(BeEmpty())
+	Expect(stateStore.GetMtlsConfigForListener(8443)).To(Equal(MtlsConfig{}))
+}
+
+func TestBuildStateSharedPortDefaultsAgreeOrConflictWithIngressOverrides(t *testing.T) {
+	tests := []struct {
+		name        string
+		annotations map[string]string
+		wantError   string
+	}{
+		{
+			name: "certificate agrees",
+			annotations: map[string]string{
+				util.IngressListenerTlsCertificateAnnotation: "class-certificate",
+			},
+		},
+		{
+			name: "certificate conflicts",
+			annotations: map[string]string{
+				util.IngressListenerTlsCertificateAnnotation: "other-certificate",
+			},
+			wantError: fmt.Sprintf(PortConflictMessage, 8443),
+		},
+		{
+			name: "mTLS agrees",
+			annotations: map[string]string{
+				util.IngressListenerMtlsConfigAnnotation: `{"trustedCertificateAuthorityIds":["class-client-ca"],"verifyDepth":2}`,
+			},
+		},
+		{
+			name: "mTLS conflicts",
+			annotations: map[string]string{
+				util.IngressListenerMtlsConfigAnnotation: `{"enabled":false}`,
+			},
+			wantError: fmt.Sprintf(MtlsConflictMessage, 8443),
+		},
+		{
+			name: "protocol agrees",
+			annotations: map[string]string{
+				util.IngressProtocolAnnotation: util.ProtocolHTTP2,
+			},
+		},
+		{
+			name: "protocol conflicts",
+			annotations: map[string]string{
+				util.IngressProtocolAnnotation: util.ProtocolHTTP,
+			},
+			wantError: fmt.Sprintf(ProtocolConflictMessage, 8443),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			g := NewWithT(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			ingressClassList := util.GetIngressClassList()
+			ingresses := &networkingv1.IngressList{Items: []networkingv1.Ingress{
+				makeIngress("inherited-listener-defaults", nil, "shared-listener-defaults", 8443),
+				makeIngress("explicit-listener-overrides", test.annotations, "shared-listener-defaults", 8443),
+			}}
+			ingressClassLister, ingressLister, serviceLister := setUp(ctx, ingressClassList, ingresses,
+				util.GetServiceListResource("default", "shared-listener-defaults", 8443))
+
+			stateStore := NewStateStoreWithIngressClassParameters(ingressClassLister, ingressLister, serviceLister,
+				listenerDefaultsForTest(8443), nil)
+			err := stateStore.BuildState(&ingressClassList.Items[0])
+			if test.wantError == "" {
+				g.Expect(err).To(Succeed())
+			} else {
+				g.Expect(err).To(MatchError(ContainSubstring(test.wantError)))
+			}
+		})
+	}
+}
+
+func listenerDefaultsForTest(port int32) *v1beta1.IngressClassParameters {
+	certificateID := "class-certificate"
+	globalVerifyDepth := int32(3)
+	portVerifyDepth := int32(2)
+	return &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+		ListenerDefaults: &v1beta1.ListenerConfig{
+			Protocol: util.ProtocolHTTP,
+			TLS: &v1beta1.ListenerTLSConfig{
+				CertificateId: &certificateID,
+				ClientAuthentication: &v1beta1.ListenerClientAuthenticationConfig{
+					TrustedCertificateAuthorityIds: []string{"class-client-ca"},
+					VerifyDepth:                    &globalVerifyDepth,
+				},
+			},
+		},
+		ListenerPortDefaults: []v1beta1.ListenerPortDefault{{
+			Port: port,
+			ListenerConfig: v1beta1.ListenerConfig{
+				Protocol: util.ProtocolHTTP2,
+				TLS: &v1beta1.ListenerTLSConfig{ClientAuthentication: &v1beta1.ListenerClientAuthenticationConfig{
+					VerifyDepth: &portVerifyDepth,
+				}},
+			},
+		}},
+	}}
+}
+
 func TestBuildStateUnusedPortDefaultsDoNotCreateListeners(t *testing.T) {
 	RegisterTestingT(t)
 	ctx, cancel := context.WithCancel(context.Background())
