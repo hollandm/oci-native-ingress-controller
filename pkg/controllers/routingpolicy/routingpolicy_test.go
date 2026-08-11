@@ -143,6 +143,18 @@ func TestRunPusher(t *testing.T) {
 	Expect(c.queue.Len()).Should(Equal(1))
 }
 
+func TestGetIngressClassParametersPreservesLegacyNilCachePath(t *testing.T) {
+	RegisterTestingT(t)
+	parameterNamespace := "application"
+	ingressClass := &networkingv1.IngressClass{Spec: networkingv1.IngressClassSpec{
+		Parameters: &networkingv1.IngressClassParametersReference{Name: "parameters", Namespace: &parameterNamespace},
+	}}
+
+	parameters, err := (&Controller{}).getIngressClassParameters(ingressClass)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(parameters).To(BeNil())
+}
+
 func inits(ctx context.Context, ingressClassList *networkingv1.IngressClassList, yamlPath string) *Controller {
 
 	ingressList := util.ReadResourceAsIngressList(yamlPath)

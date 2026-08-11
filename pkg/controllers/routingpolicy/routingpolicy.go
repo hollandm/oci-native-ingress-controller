@@ -18,7 +18,9 @@ import (
 
 	coreinformers "k8s.io/client-go/informers/core/v1"
 	"k8s.io/client-go/tools/events"
+	ctrcache "sigs.k8s.io/controller-runtime/pkg/cache"
 
+	"github.com/oracle/oci-native-ingress-controller/api/v1beta1"
 	"github.com/oracle/oci-native-ingress-controller/pkg/client"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/klog/v2"
@@ -53,6 +55,7 @@ type Controller struct {
 	informer           networkinginformers.IngressInformer
 	client             *client.ClientProvider
 	eventRecorder      events.EventRecorder
+	ctrCache           ctrcache.Cache
 }
 
 // NewController creates a new Controller.
@@ -65,6 +68,23 @@ func NewController(
 	client *client.ClientProvider,
 	eventRecorder events.EventRecorder,
 ) *Controller {
+	return NewControllerWithCache(controllerClass, ingressClassInformer, ingressInformer, saInformer,
+		serviceLister, client, eventRecorder, nil)
+}
+
+// NewControllerWithCache supplies the IngressClassParameters cache used to
+// resolve class-level listener defaults. NewController retains its original
+// signature for source compatibility.
+func NewControllerWithCache(
+	controllerClass string,
+	ingressClassInformer networkinginformers.IngressClassInformer,
+	ingressInformer networkinginformers.IngressInformer,
+	saInformer coreinformers.ServiceAccountInformer,
+	serviceLister corelisters.ServiceLister,
+	client *client.ClientProvider,
+	eventRecorder events.EventRecorder,
+	ctrCache ctrcache.Cache,
+) *Controller {
 
 	c := &Controller{
 		controllerClass:    controllerClass,
@@ -76,6 +96,7 @@ func NewController(
 
 		client:        client,
 		eventRecorder: eventRecorder,
+		ctrCache:      ctrCache,
 		queue:         workqueue.NewRateLimitingQueue(workqueue.NewItemExponentialFailureRateLimiter(10*time.Second, 5*time.Minute)),
 	}
 
@@ -157,8 +178,12 @@ func (c *Controller) ensureRoutingRules(ctx context.Context, ingressClass *netwo
 
 	listenerPaths := map[string][]*listenerPath{}
 	desiredRoutingPolicies := sets.NewString()
+	parameters, err := c.getIngressClassParameters(ingressClass)
+	if err != nil {
+		return err
+	}
 
-	err = processRoutingPolicy(ingresses, c.serviceLister, listenerPaths, desiredRoutingPolicies, c.eventRecorder)
+	err = processRoutingPolicy(ingresses, c.serviceLister, listenerPaths, desiredRoutingPolicies, c.eventRecorder, parameters)
 	if err != nil {
 		return err
 	}
@@ -236,6 +261,18 @@ func (c *Controller) ensureRoutingRules(ctx context.Context, ingressClass *netwo
 	}
 
 	return nil
+}
+
+func (c *Controller) getIngressClassParameters(ingressClass *networkingv1.IngressClass) (*v1beta1.IngressClassParameters, error) {
+	if ingressClass == nil || ingressClass.Spec.Parameters == nil {
+		return nil, nil
+	}
+	if c.ctrCache == nil {
+		// NewController retains the legacy no-cache behavior. Production uses
+		// NewControllerWithCache and therefore resolves listener defaults.
+		return nil, nil
+	}
+	return util.GetIngressClassParameters(ingressClass, c.ctrCache)
 }
 
 func buildRoutingRules(listenerName string, paths []*listenerPath) []ociloadbalancer.RoutingRule {

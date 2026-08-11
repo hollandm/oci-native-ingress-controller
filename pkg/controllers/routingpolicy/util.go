@@ -11,6 +11,7 @@ package routingpolicy
 
 import (
 	"fmt"
+	"github.com/oracle/oci-native-ingress-controller/api/v1beta1"
 	"github.com/pkg/errors"
 	"k8s.io/klog/v2"
 	"strings"
@@ -91,7 +92,15 @@ func PathToRoutePolicyCondition(listenerPort int32, host string, path networking
 }
 
 func processRoutingPolicy(ingresses []*networkingv1.Ingress, serviceLister corelisters.ServiceLister,
-	listenerPaths map[string][]*listenerPath, desiredRoutingPolicies sets.String, eventRecorder events.EventRecorder) error {
+	listenerPaths map[string][]*listenerPath, desiredRoutingPolicies sets.String, eventRecorder events.EventRecorder,
+	parameters ...*v1beta1.IngressClassParameters) error {
+	var ingressClassParameters *v1beta1.IngressClassParameters
+	if len(parameters) > 0 {
+		ingressClassParameters = parameters[0]
+	}
+	if err := util.ValidateListenerDefaults(ingressClassParameters); err != nil {
+		return fmt.Errorf("invalid IngressClass listener defaults: %w", err)
+	}
 	for _, ingress := range ingresses {
 		tlsConfiguredHosts := sets.NewString()
 		for tlsIdx := range ingress.Spec.TLS {
@@ -123,6 +132,10 @@ func processRoutingPolicy(ingresses []*networkingv1.Ingress, serviceLister corel
 				if err != nil {
 					err = errors.Wrap(err, "error determining listener port")
 					return fmt.Errorf("for ingress %s, encountered error: %w", klog.KObj(ingress), err)
+				}
+				listenerDefaults := util.ResolveListenerDefaults(ingressClassParameters, listenerPort)
+				if util.DetermineListenerProtocol(ingress, listenerDefaults) == util.ProtocolTCP {
+					continue
 				}
 
 				listenerName := util.GenerateListenerName(listenerPort)

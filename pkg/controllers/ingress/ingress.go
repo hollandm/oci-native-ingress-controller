@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"time"
 
+	"github.com/oracle/oci-native-ingress-controller/api/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	coreinformers "k8s.io/client-go/informers/core/v1"
@@ -370,16 +371,18 @@ func (c *Controller) ensureIngress(ctx context.Context, ingress *networkingv1.In
 
 	klog.Infof("Processing ingress %s/%s", ingressClass.Name, ingress.Name)
 
+	ingressClassParameters, err := c.getIngressClassParameters(ingressClass)
+	if err != nil {
+		return err
+	}
+
 	certificateCompartmentId := c.defaultCompartmentId
 	if c.useLbCompartmentForCertificates {
-		ingressClassParameters, err := util.GetIngressClassParameters(ingressClass, c.ctrCache)
-		if err != nil {
-			return err
-		}
 		certificateCompartmentId = util.GetIngressClassCompartmentId(ingressClassParameters, c.defaultCompartmentId)
 	}
 
-	stateStore := state.NewStateStore(c.ingressClassLister, c.ingressLister, c.serviceLister, c.metricsCollector)
+	stateStore := state.NewStateStoreWithIngressClassParameters(c.ingressClassLister, c.ingressLister, c.serviceLister,
+		ingressClassParameters, c.metricsCollector)
 	ingressConfigError := stateStore.BuildState(ingressClass)
 
 	if ingressConfigError != nil {
@@ -491,8 +494,29 @@ func (c *Controller) ensureIngress(ctx context.Context, ingress *networkingv1.In
 	return deleteBackendSets(actualBackendSets, desiredBackendSets, wrapperClient.GetLbClient(), lbId)
 }
 
+func (c *Controller) getIngressClassParameters(ingressClass *networkingv1.IngressClass) (*v1beta1.IngressClassParameters, error) {
+	if ingressClass == nil || ingressClass.Spec.Parameters == nil {
+		return &v1beta1.IngressClassParameters{}, nil
+	}
+	if c.ctrCache != nil {
+		return util.GetIngressClassParameters(ingressClass, c.ctrCache)
+	}
+	if c.useLbCompartmentForCertificates {
+		return nil, fmt.Errorf("controller cache is required to fetch IngressClassParameters %s", ingressClass.Spec.Parameters.Name)
+	}
+	// Before listener defaults, callers that used the legacy constructor did not
+	// need a controller-runtime cache unless certificate compartment lookup was
+	// enabled. Preserve that path by treating parameters as empty.
+	return &v1beta1.IngressClassParameters{}, nil
+}
+
 func handleIngressDelete(ctx context.Context, c *Controller, ingressClass *networkingv1.IngressClass) error {
-	stateStore := state.NewStateStore(c.ingressClassLister, c.ingressLister, c.serviceLister, c.metricsCollector)
+	ingressClassParameters, err := c.getIngressClassParameters(ingressClass)
+	if err != nil {
+		return err
+	}
+	stateStore := state.NewStateStoreWithIngressClassParameters(c.ingressClassLister, c.ingressLister, c.serviceLister,
+		ingressClassParameters, c.metricsCollector)
 	ingressConfigError := stateStore.BuildState(ingressClass)
 
 	if ingressConfigError != nil {

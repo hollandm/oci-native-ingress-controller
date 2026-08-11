@@ -96,7 +96,7 @@ func SetUpControllers(opts types.IngressOpts, ingressClassInformer networkinginf
 			eventRecorder,
 		)
 
-		routingPolicyController := routingpolicy.NewController(
+		routingPolicyController := routingpolicy.NewControllerWithCache(
 			opts.ControllerClass,
 			ingressClassInformer,
 			ingressInformer,
@@ -104,6 +104,7 @@ func SetUpControllers(opts types.IngressOpts, ingressClassInformer networkinginf
 			serviceInformer.Lister(),
 			client,
 			eventRecorder,
+			c,
 		)
 
 		ingressClassController := ingressclass.NewController(

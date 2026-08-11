@@ -146,6 +146,25 @@ func waitForAndDrainInitialIngressEvents(c *Controller, expected int) {
 	}
 }
 
+func TestGetIngressClassParametersPreservesLegacyNilCachePath(t *testing.T) {
+	RegisterTestingT(t)
+	parameterNamespace := "application"
+	ingressClass := &networkingv1.IngressClass{Spec: networkingv1.IngressClassSpec{
+		Parameters: &networkingv1.IngressClassParametersReference{Name: "parameters", Namespace: &parameterNamespace},
+	}}
+
+	parameters, err := (&Controller{}).getIngressClassParameters(ingressClass)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(parameters).NotTo(BeNil())
+
+	_, err = (&Controller{useLbCompartmentForCertificates: true}).getIngressClassParameters(ingressClass)
+	Expect(err).To(MatchError("controller cache is required to fetch IngressClassParameters parameters"))
+
+	parameters, err = (&Controller{useLbCompartmentForCertificates: true}).getIngressClassParameters(&networkingv1.IngressClass{})
+	Expect(err).NotTo(HaveOccurred())
+	Expect(parameters).NotTo(BeNil())
+}
+
 // Mock that returns a listener with nil Protocol
 type MockLoadBalancerClientNilProtocol struct{ MockLoadBalancerClient }
 

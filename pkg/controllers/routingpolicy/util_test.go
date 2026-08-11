@@ -11,6 +11,7 @@ package routingpolicy
 import (
 	"fmt"
 	"github.com/oracle/oci-go-sdk/v65/common"
+	"github.com/oracle/oci-native-ingress-controller/api/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
@@ -411,6 +412,99 @@ func TestProcessRoutingPolicySkipsNonHTTPAndNonServiceBackends(t *testing.T) {
 	Expect(listenerPaths["route_80"][0].Host).Should(Equal("http.example.com"))
 	Expect(listenerPaths["route_80"][0].Path.Path).Should(Equal("/service"))
 	Expect(listenerPaths["route_80"][0].BackendSetName).Should(Equal(util.GenerateBackendSetName("default", "service", 80)))
+}
+
+func TestProcessRoutingPolicyUsesEffectiveProtocolDefaults(t *testing.T) {
+	RegisterTestingT(t)
+	pathType := networkingv1.PathTypePrefix
+	baseIngress := &networkingv1.Ingress{
+		ObjectMeta: v1.ObjectMeta{Name: "ingress", Namespace: "default"},
+		Spec: networkingv1.IngressSpec{Rules: []networkingv1.IngressRule{{
+			Host: "example.com",
+			IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
+				Paths: []networkingv1.HTTPIngressPath{{
+					Path:     "/",
+					PathType: &pathType,
+					Backend: networkingv1.IngressBackend{Service: &networkingv1.IngressServiceBackend{
+						Name: "service", Port: networkingv1.ServiceBackendPort{Number: 80},
+					}},
+				}},
+			}},
+		}}},
+	}
+
+	tests := []struct {
+		name       string
+		parameters *v1beta1.IngressClassParameters
+		annotation string
+		wantPolicy bool
+	}{
+		{
+			name: "global TCP default omits HTTP routing policy",
+			parameters: &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+				ListenerDefaults: &v1beta1.ListenerConfig{Protocol: util.ProtocolTCP},
+			}},
+		},
+		{
+			name: "port HTTP default overrides global TCP",
+			parameters: &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+				ListenerDefaults: &v1beta1.ListenerConfig{Protocol: util.ProtocolTCP},
+				ListenerPortDefaults: []v1beta1.ListenerPortDefault{{
+					Port: 80, ListenerConfig: v1beta1.ListenerConfig{Protocol: util.ProtocolHTTP},
+				}},
+			}},
+			wantPolicy: true,
+		},
+		{
+			name: "Ingress HTTP annotation overrides global TCP",
+			parameters: &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+				ListenerDefaults: &v1beta1.ListenerConfig{Protocol: util.ProtocolTCP},
+			}},
+			annotation: util.ProtocolHTTP,
+			wantPolicy: true,
+		},
+		{
+			name: "Ingress TCP annotation overrides class HTTP",
+			parameters: &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+				ListenerDefaults: &v1beta1.ListenerConfig{Protocol: util.ProtocolHTTP},
+			}},
+			annotation: util.ProtocolTCP,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ingress := baseIngress.DeepCopy()
+			if test.annotation != "" {
+				ingress.Annotations = map[string]string{util.IngressProtocolAnnotation: test.annotation}
+			}
+			listenerPaths := map[string][]*listenerPath{}
+			desiredRoutingPolicies := sets.NewString()
+
+			err := processRoutingPolicy([]*networkingv1.Ingress{ingress}, nil, listenerPaths,
+				desiredRoutingPolicies, nil, test.parameters)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(desiredRoutingPolicies.Has("route_80")).Should(Equal(test.wantPolicy))
+			if test.wantPolicy {
+				Expect(listenerPaths).Should(HaveKey("route_80"))
+				Expect(listenerPaths["route_80"]).Should(HaveLen(1))
+			} else {
+				Expect(listenerPaths).ShouldNot(HaveKey("route_80"))
+			}
+		})
+	}
+}
+
+func TestProcessRoutingPolicyRejectsInvalidListenerDefaults(t *testing.T) {
+	RegisterTestingT(t)
+	parameters := &v1beta1.IngressClassParameters{Spec: v1beta1.IngressClassParametersSpec{
+		ListenerPortDefaults: []v1beta1.ListenerPortDefault{{Port: 80}, {Port: 80}},
+	}}
+
+	err := processRoutingPolicy(nil, nil, map[string][]*listenerPath{}, sets.NewString(), nil, parameters)
+
+	Expect(err).To(MatchError(ContainSubstring("duplicate listenerPortDefaults entry for port 80")))
 }
 
 type TestPathToRoutingPolicy struct {
