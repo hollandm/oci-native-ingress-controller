@@ -16,3 +16,12 @@ spec:
   isPrivate: false
   maxBandwidthMbps: 400
   minBandwidthMbps: 100
+  # Listener defaults are applied only to listeners used by an Ingress. They do
+  # not cause listeners to be created, and explicit Ingress settings take
+  # precedence.
+  listenerDefaults:
+    protocol: HTTP
+  listenerPortDefaults:
+    - port: 443
+      tls:
+        certificateId: "ocid1.certificate.oc1..example"

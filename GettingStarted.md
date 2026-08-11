@@ -35,6 +35,7 @@ The native ingress controller itself is lightweight process and pushes all the r
     + [Custom Health Checker](#custom-health-checker)
     + [Web Firewall Integration](#web-firewall-integration)
     + [Ingress Level HTTP(S) Listener Ports](#ingress-level-https-listener-ports)
+    + [Class-level Listener Defaults](#class-level-listener-defaults)
     + [TCP Listener Support](#tcp-listener-support)
     + [Cookie Session Persistence](#cookie-session-persistence)
     + [Network Security Groups Support](#network-security-groups-support)
@@ -541,17 +542,22 @@ annotation to the Ingress. Its JSON value contains a
 `trustedCertificateAuthorityIds` array of OCI Certificate Authority or CA
 Bundle OCIDs trusted to sign client certificates. Duplicate OCIDs are ignored,
 and their order does not matter. The array must contain at least one nonempty
-OCID, and unknown JSON fields are rejected.
-The Ingress must also configure TLS through `spec.tls` or `certificate-ocid`.
+OCID when client authentication is enabled, and unknown JSON fields are
+rejected. The optional `enabled` field defaults to `true` for backwards
+compatibility. Set it to `false` to disable an inherited class default.
+The effective listener must also configure TLS through `spec.tls`,
+`certificate-ocid`, or a class-level listener certificate default.
 The optional `verifyDepth` JSON field sets the maximum peer certificate chain
 verification depth and must be a positive integer. It defaults to three when
 omitted. Configure it to match the client certificate chain; for example, use
 one for a client certificate signed directly by a root CA, or two when the chain
 includes one intermediate CA.
 
-All Ingresses sharing a listener port must specify the same client CA list and
-verify depth, because client-certificate validation is configured on the
-listener, not per hostname or path. Remove the annotation to disable mTLS.
+All Ingresses sharing a listener port must resolve to the same client CA list,
+verify depth, and enabled state because client-certificate validation is
+configured on the listener, not per hostname or path. When class-level listener
+defaults are configured, removing the annotation inherits those defaults;
+otherwise removing it disables mTLS.
 
 ```yaml
 metadata:
@@ -624,9 +630,58 @@ oci-native-ingress.oraclecloud.com/https-listener-port: "443"
   [Certificate Annotation](https://docs.oracle.com/en-us/iaas/Content/ContEng/Tasks/contengsettingupnativeingresscontroller-configuring.htm#contengsettingupnativeingresscontroller-https_tls__section_certificate_yourself)
   is used in the Ingress resource, all hosts are considered TLS configured.
 
+#### Class-level Listener Defaults
+`IngressClassParameters` can provide fallback listener configuration for every
+listener in the class and for individual listener ports. These entries only
+configure listeners selected by an Ingress; they do not select a port or create
+a listener on their own.
+
+```yaml
+apiVersion: ingress.oraclecloud.com/v1beta1
+kind: IngressClassParameters
+metadata:
+  name: ingress-parameters
+  namespace: ingress-system
+spec:
+  listenerDefaults:
+    protocol: HTTP
+    tls:
+      certificateId: ocid1.certificate.oc1..example
+      clientAuthentication:
+        enabled: true
+        trustedCertificateAuthorityIds:
+          - ocid1.certificateauthority.oc1..example
+        verifyDepth: 3
+  listenerPortDefaults:
+    - port: 443
+      protocol: HTTP2
+      tls:
+        clientAuthentication:
+          verifyDepth: 2
+    - port: 8443
+      tls:
+        clientAuthentication:
+          enabled: false
+```
+
+Configuration is resolved field by field in this order, from highest to lowest
+precedence:
+
+1. Existing Ingress annotations and `spec.tls`
+2. The matching `listenerPortDefaults` entry
+3. `listenerDefaults`
+4. The controller's existing built-in defaults
+
+Existing Ingress manifests therefore continue to behave as before. List values,
+including `trustedCertificateAuthorityIds`, replace inherited values instead of
+being appended. Set `clientAuthentication.enabled` to `false` in a port default
+or Ingress mTLS annotation to disable an inherited mTLS default. All Ingresses
+that share a listener port must still resolve to compatible protocol and TLS
+configuration.
+
 #### TCP Listener Support
 Users can use the annotation `oci-native-ingress.oraclecloud.com/protocol: TCP` to configure the OCI LB Listeners created by NIC to be pass-through TCP listeners.
-All TCP traffic to these listeners will be forwarded to specified backends. Note that any routing or TLS configuration for such an Ingress will be ignored.
+All TCP traffic to these listeners will be forwarded to specified backends. Routing and TLS configuration on such an Ingress is ignored; an intentional class-level listener TLS default can still apply to the TCP listener.
 
 An example Ingress can be seen below. Here, all traffic to port 8080 on the IngressClass backed OCI LB will be sent to `my-first-svc:8080`
 and traffic on port 8081 of the LB will be forward to `my-second-svc:8081`.
