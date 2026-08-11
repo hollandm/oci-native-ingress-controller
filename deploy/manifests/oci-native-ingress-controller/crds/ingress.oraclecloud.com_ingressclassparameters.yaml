@@ -60,6 +60,94 @@ spec:
                 type: boolean
               loadBalancerName:
                 type: string
+              listenerDefaults:
+                description: ListenerDefaults supplies class-wide fallback values
+                  for listeners created from Ingress resources. Existing Ingress
+                  configuration takes precedence. This field does not cause a listener
+                  to be created.
+                properties:
+                  protocol:
+                    enum:
+                    - HTTP
+                    - HTTP2
+                    - TCP
+                    type: string
+                  tls:
+                    description: ListenerTLSConfig defines TLS defaults for a listener.
+                    properties:
+                      certificateId:
+                        type: string
+                      clientAuthentication:
+                        description: ListenerClientAuthenticationConfig defines client-certificate
+                          validation defaults for a TLS listener. Pointer fields preserve
+                          the distinction between an omitted value and an explicit false
+                          or zero-value override.
+                        properties:
+                          enabled:
+                            type: boolean
+                          trustedCertificateAuthorityIds:
+                            items:
+                              type: string
+                            type: array
+                            x-kubernetes-list-type: set
+                          verifyDepth:
+                            format: int32
+                            minimum: 1
+                            type: integer
+                        type: object
+                    type: object
+                type: object
+              listenerPortDefaults:
+                description: ListenerPortDefaults supplies fallback values for listeners
+                  that resolve to a matching port. Entries do not cause listeners to
+                  be created.
+                items:
+                  description: ListenerPortDefault overrides class-wide listener defaults
+                    when an Ingress resolves to Port. It does not cause a listener to
+                    be created.
+                  properties:
+                    port:
+                      format: int32
+                      maximum: 65535
+                      minimum: 1
+                      type: integer
+                    protocol:
+                      enum:
+                      - HTTP
+                      - HTTP2
+                      - TCP
+                      type: string
+                    tls:
+                      description: ListenerTLSConfig defines TLS defaults for a listener.
+                      properties:
+                        certificateId:
+                          type: string
+                        clientAuthentication:
+                          description: ListenerClientAuthenticationConfig defines client-certificate
+                            validation defaults for a TLS listener. Pointer fields preserve
+                            the distinction between an omitted value and an explicit false
+                            or zero-value override.
+                          properties:
+                            enabled:
+                              type: boolean
+                            trustedCertificateAuthorityIds:
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: set
+                            verifyDepth:
+                              format: int32
+                              minimum: 1
+                              type: integer
+                          type: object
+                      type: object
+                  required:
+                  - port
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - port
+                x-kubernetes-list-type: map
               maxBandwidthMbps:
                 default: 100
                 maximum: 8000
@@ -91,4 +179,3 @@ status:
     plural: ""
   conditions: []
   storedVersions: []
-

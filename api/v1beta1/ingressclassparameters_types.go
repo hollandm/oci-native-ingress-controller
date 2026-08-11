@@ -13,6 +13,46 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// ListenerClientAuthenticationConfig defines client-certificate validation
+// defaults for a TLS listener. Pointer fields preserve the distinction between
+// an omitted value and an explicit false or zero-value override.
+type ListenerClientAuthenticationConfig struct {
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// +listType=set
+	TrustedCertificateAuthorityIds []string `json:"trustedCertificateAuthorityIds,omitempty"`
+
+	// +kubebuilder:validation:Minimum=1
+	VerifyDepth *int32 `json:"verifyDepth,omitempty"`
+}
+
+// ListenerTLSConfig defines TLS defaults for a listener. CertificateId is a
+// pointer so that an explicitly empty value can clear an inherited default.
+type ListenerTLSConfig struct {
+	CertificateId *string `json:"certificateId,omitempty"`
+
+	ClientAuthentication *ListenerClientAuthenticationConfig `json:"clientAuthentication,omitempty"`
+}
+
+// ListenerConfig contains settings that can be inherited from class-wide or
+// port-specific listener defaults.
+type ListenerConfig struct {
+	// +kubebuilder:validation:Enum=HTTP;HTTP2;TCP
+	Protocol string `json:"protocol,omitempty"`
+
+	TLS *ListenerTLSConfig `json:"tls,omitempty"`
+}
+
+// ListenerPortDefault overrides class-wide listener defaults when an Ingress
+// resolves to Port. It does not cause a listener to be created.
+type ListenerPortDefault struct {
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port"`
+
+	ListenerConfig `json:",inline"`
+}
+
 // IngressClassParametersSpec defines the desired state of IngressClassParameters
 type IngressClassParametersSpec struct {
 	// +kubebuilder:validation:MaxLength=255
@@ -40,6 +80,17 @@ type IngressClassParametersSpec struct {
 	// +kubebuilder:validation:ExclusiveMaximum=false
 	// +kubebuilder:default:=100
 	MaxBandwidthMbps int `json:"maxBandwidthMbps,omitempty"`
+
+	// ListenerDefaults supplies class-wide fallback values for listeners created
+	// from Ingress resources. Existing Ingress configuration takes precedence.
+	// This field does not cause a listener to be created.
+	ListenerDefaults *ListenerConfig `json:"listenerDefaults,omitempty"`
+
+	// ListenerPortDefaults supplies fallback values for listeners that resolve to
+	// a matching port. Entries do not cause listeners to be created.
+	// +listType=map
+	// +listMapKey=port
+	ListenerPortDefaults []ListenerPortDefault `json:"listenerPortDefaults,omitempty"`
 }
 
 // IngressClassParametersStatus defines the observed state of IngressClassParameters
